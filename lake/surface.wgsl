@@ -16,54 +16,29 @@ fn hydroAt(p:vec2f)->vec4f{
  return vec4f(slope,a.zw);
 }
 /* WAKE SAMPLING */
-fn density(p:vec3f,t:f32)->f32{
-  // Cold air meets warmer water. Narrow rising thermals carry a finer
-  // turbulent field up from broad, slowly drifting patches on the lake.
-  let h=max(.0,p.y);
-  let source=vec3f(p.x-.143*h-.051*t,.027*t,p.z+.11*h+.012*t);
-  let cell=volume(source*vec3f(.091,.067,.073)).rgb;
-  let q=p+vec3f(-.116*t-.17*h,-.069*t,.029*t)+(.5-cell)*vec3f(.76,.39,.56);
-  let billow=volume(q*vec3f(.194,.146,.194)).rgb;
-  let filaments=volume((q+(.5-billow)*.44)*vec3f(.65,.361,.56)).rgb;
-  let heat=smoothstep(.344,.788,cell.g*.77+cell.r*.23);
-  let column=smoothstep(.286,.738,.44*billow.g+.25*billow.r+.23*filaments.b+.08*filaments.r);
-  let shape=exp(-h*(4.39-heat*3.21));
-  let puff=heat*column*shape;
-  let curl=smoothstep(.37,.83,cell.r*.7+billow.b*.3)*filaments.g;
-  let bed=bell(h*4.177)*(.011+.22*curl);
-  let fracture=smoothstep(.31,.644,filaments.b*.66+filaments.r*.34);
-  let plume=volume((q+.28*filaments-.28*billow)*vec3f(.428,.194,.472));
-  let spine=smoothstep(.396,.666,.49*plume.g+.36*plume.b+.15*filaments.g);
-  let vein=spine*fracture*smoothstep(.254,.693,heat*.78+column*.22);
-  let lift=volume((q+.29*(plume.grb-.5)-.116*(filaments-.5))*vec3f(1.216,.63,1.08)).rgb;
-  let curls=volume((q+.263*(lift-.5)+.315*(plume.brg-.5))*vec3f(1.84,.716,1.326)).rgb;
-  let wisps=smoothstep(.376,.751,lift.r*.4+lift.g*.21+curls.b*.39);
-  let threads=vein*(.39+2.13*wisps)+puff*(.32+.943*wisps);
-  let ghost=smoothstep(.415,.694,cell.r*.519+plume.g*.481);
-  let wick=smoothstep(.361,.676,.426*lift.r+.27*curls.g+.304*plume.g);
-  let vortex=wick*ghost*smoothstep(.127,.349,h)*exp(-h*(2.85-heat*1.738));
-  // Moisture condenses into narrow, wind-bent folds as rising eddies cool.
-  let rolling=lift.g*.54+filaments.g*.27+curls.b*.19;
-  let fold=bell((rolling-.553)*13.5);
-  let curtain=.414+1.26*fold+1.27*wisps*wisps;
-  return ((.137+.51*fracture)*puff+.272*threads*exp(-h*1.24)+.412*vortex)*curtain+bed*.83;
+@group(1) @binding(10) var lakeMist:texture_3d<f32>;
+// Both the direct and reflected rays sample the same evolving world volume.
+// Bound the volume outside the open water, including where it intersects land.
+fn humidityAt(p:vec3f)->vec2f{
+  let uv=(p-vec3f(-32.,.0,-50.))/vec3f(64.,4.8,76.);
+  let edge=min(uv,1.-uv);
+  let wall=smoothstep(.004,.127,min(edge.x,edge.z))*(1.-smoothstep(3.348,4.582,p.y));
+  let a=textureSampleLevel(lakeMist,cloudSampler,clamp(uv,vec3f(.006,.024,.006),vec3f(.994,.976,.994)),.0);
+  return mix(a.zw,a.xy,fract(f.eye.w*20.))*wall;
 }
-// Rising vapor has independent parallax in the direct and reflected views.
-// Sampling the same volume along both optical paths keeps the mirror image
-// attached to the rising filaments as the observer moves around the island.
-fn vaporColumn(x:vec3f)->f32{
-  let crosswind=sin(x.y*3.16+x.z*.73-f.eye.w*.12)*.094;
-  let drift=x+f.eye.w*vec3f(-.023,-.059,.016)+vec3f(.136*x.y+crosswind,.0,.063*x.y);
-  let column=volume(drift*vec3f(.417,.117,.297)).rgb;
-  let tufts=volume((drift+.197*(column-.5))*vec3f(.98,.216,.631));
-  let filaments=volume((drift+.133*(tufts.rgb-.5))*vec3f(1.177,.439,.831));
-  let cap=column.g*.531+tufts.b*.261+tufts.g*.208;
-  let upward=smoothstep(.411,.674,cap);
-  let vortex=bell((filaments.b+.097*column.g-.61)*6.81);
-  let upper=upward*(.187+1.397*vortex);
-  let hits=upper*(.33+1.053*smoothstep(.34,.711,filaments.r*.63+filaments.g*.37));
-  let height=smoothstep(.036,.277,x.y)*bell((x.y-.433)*1.53);
-  return hits*height*(1.-smoothstep(7.,10.4,length(x.xz)));
+fn pocketWind(q:vec3f,t:f32)->vec3f{
+  let u=q+vec3f(-.127*t-.192*q.y,-.092*t,.033*t);
+  let coarse=volume(vec3f(.143*u.x+.122*u.z,.29*u.y,.181*u.z-.089*u.x));
+  let lift=volume((u+.56*(coarse.grb-.5))*vec3f(.473,.354,.604));
+  return .418*(coarse.xyz-.5)+.582*(lift.rgb-.5);
+}
+fn vaporColumn(p:vec3f)->f32{
+  let a=humidityAt(p);
+  let n=pocketWind(p,f.eye.w);
+  let threads=smoothstep(.277,.691,.47+n.x+.317*n.y);
+  let rolled=bell((n.z+.228*n.y-.027)*10.162);
+  let loft=smoothstep(.063,.372,p.y)*(1.-smoothstep(1.17,2.217,p.y));
+  return a.x*(.076+(.39+.762*a.y)*loft)*(.166+1.349*threads+1.53*rolled);
 }
 @fragment fn fog(v:ScreenVert)->@location(0)vec4f{
   let eye=f.eye.xyz;
@@ -73,69 +48,82 @@ fn vaporColumn(x:vec3f)->f32{
   let ray=normalize(p-eye);
   let hit=-eye.y/ray.y;
   let reach=min(88.,min(distance(p,eye),select(300.,hit,hit>0.)));
-  var start=0.;
+  var start=.0;
   var end=reach;
-  if(ray.y<-.0001){start=clamp((3.6-eye.y)/ray.y,0.,reach);}
-  if(ray.y>.0001){end=clamp((3.6-eye.y)/ray.y,0.,reach);}
-  let steps=select(32,45,f.screen.y>679.);
+  if(ray.y<-.0001){start=clamp((4.58-eye.y)/ray.y,.0,reach);}
+  if(ray.y>.0001){end=clamp((4.58-eye.y)/ray.y,.0,reach);}
+  let steps=select(36,54,f.screen.y>679.);
   let step=(end-start)/f32(steps);
   let rim=pow(sat(dot(ray,f.sun.xyz)),5.);
-  var fogD=0.;
-  var sprayD=0.;
-  var pale=vec3f(0.);
-  if(step>.001){
+  var attenuation=1.;
+  var fogColor=vec3f(.0);
+  var pale=vec3f(.0);
+  if(step>.001&&f.tune.y>.0){
+    let dither=jitter(v.pos.xy)-.5;
+    let t=f.eye.w;
     for(var i=0;i<steps;i++){
-      // Concentrate integration near the air-water boundary. The Jacobian
-      // preserves optical thickness as the view crosses the mist.
-      let s=(f32(i)+.5+.6*(jitter(v.pos.xy)-.5))/f32(steps);
+      let s=(f32(i)+.5+.72*dither)/f32(steps);
       let down=ray.y<0.;
-      let w=select(.57+.86*s,1.43-.86*s,down);
-      let u=select(s*(.57+.43*s),s*(1.43-.43*s),down);
+      let w=select(.53+.94*s,1.47-.94*s,down);
+      let u=select(s*(.53+.47*s),s*(1.47-.47*s),down);
       let r=mix(start,end,u);
       let x=eye+r*ray;
-      let low=1.-smoothstep(1.63,3.56,x.y);
-      let radius=length(x.xz*vec2f(.67,1.));
-      let pool=.068*bell((x.z+2.32)*.251);
-      let zone=pool+.635*smoothstep(7.49,19.16,radius);
-      let edge=1.-smoothstep(32.,52.,length(x.xz));
-      if(low*zone*edge>.001){
-        // Under the west bank the damp air stays out of direct sunlight.
-        let breakOfDay=smoothstep(-8.18,6.16,x.x);
-        let shade=.003+1.092*breakOfDay*breakOfDay;
-        let litSlope=smoothstep(-1.06,13.44,x.x);
-        let thermal=x.xz-vec2f(.051,-.012)*f.eye.w;
-        let downwind=volume(vec3f(thermal.x*.276,thermal.y*.028,f.eye.w*.036)).rgb;
-        let advection=(downwind.y-.5)*x.y*.94+downwind.r*.39-sin(x.y*4.07+3.8*downwind.b)*.089;
-        let vertical=x.y-.086*f.eye.w;
-        let strands=volume(vec3f((thermal.x+advection)*.998,thermal.y*.036,vertical*.126)).rgb;
-        let plait=bell((strands.b+.278*(strands.r-.5)-.574)*17.6);
-        let gust=.036+2.539*plait+.457*smoothstep(.499,.887,strands.r);
-        let roof=bell((x.y-.912)*1.144)*smoothstep(.136,.519,x.y);
-        let plume=density(x,f.eye.w)*edge*low;
-        let sunlight=.49+.51*sunFast(x);
-        let heightD=smoothstep(.138,.761,x.y);
-        let plumeD=plume*zone*shade*w*sunlight*(.163+1.094*heightD);
-        fogD+=plumeD*mix(.731,1.749,roof)*(.219+gust*.892)*(.861+.561*litSlope);
-        let lift=bell((x.y-.89)*1.51)*smoothstep(.019,.31,plume*3.81);
-        let wisps=lift*smoothstep(.46,.698,downwind.g)*bell((strands.r-.619)*12.09);
-        fogD+=wisps*zone*w*sunlight*shade*.883;
-        if(radius<10.4&&x.z<.01){
-          let shelf=bell((x.z+3.34)*.339);
-          let cold=1.-.39*smoothstep(1.71,3.31,abs(x.x));
-          let wick=smoothstep(.28,.78,downwind.g*.519+strands.g*.481);
-          let liftMist=(.041+.304*shelf*wick*cold)*smoothstep(.17,2.37,-x.z);
-          fogD+=vaporColumn(x)*sunlight*w*liftMist;
-        }
-        // Veils of steam leave the pool in separate strips of rising air.
-        // Their shape survives a change of viewpoint or a pass across the waterline.
-        let source=spot((x.xz-vec2f(.87,-21.47))/vec2f(14.31,10.63));
-        let ribbons=smoothstep(.34,.687,downwind.b*.47+downwind.r*.53);
-        let trail=bell((x.y-.211)*3.01)*smoothstep(.154,.689,plume*3.69);
-        let crest=smoothstep(.348,.695,ribbons)*smoothstep(.203,.471,x.y)*bell((x.y-.43)*2.48);
-        fogD+=crest*source*plume*w*1.09*sunlight*(.023+.951*breakOfDay)*gust;
-        let drift=bell((x.y-.071)*6.4)*smoothstep(.041,.341,plume*2.4);
-        sprayD+=(trail*.691+drift*.813)*source*(.007+.873*breakOfDay)*w*sunlight*(.119+1.18*ribbons);
-      }
+      let air=humidityAt(x);
+      if(air.x<.011){continue;}
+      let height=x.y;
+      let radius=length(x.xz*vec2f(.78,1.));
+      let bank=smoothstep(6.6,19.3,radius);
+      let farBank=1.-smoothstep(31.,49.,radius);
+      let lee=spot((x.xz-vec2f(-1.17,-4.21))/vec2f(4.4,3.65));
+      let opening=smoothstep(-11.44,5.81,x.x);
+      let gap=spot((x.xz-vec2f(1.2,-20.9))/vec2f(12.22,8.43));
+      let baseAir=.049+.819*bank+.161*lee+.26*gap;
+      let heightD=smoothstep(.061,.574,height);
+      let wind=pocketWind(x,t);
+      let center=x+wind*vec3f(.71,.416,.733);
+      // The upper whorls move faster than the shallow, wind-stretched rolls.
+      let rolling=volume(vec3f(center.x*.214+center.z*.27-.015*t,center.y*.666-.051*t,
+                               center.z*.537-center.x*.456+.053*t));
+      let twist=volume((center+vec3f(-.144,-.128,.016)*t+.283*(rolling.grb-.5))*vec3f(1.082,.516,.724));
+      let c=wind.y*.56+wind.z*.32+.43*(rolling.b-.5)+.21*(twist.g-.5);
+      let rip=smoothstep(-.046,.177,c);
+      let curl=bell((c+.21*wind.x-.066)*16.);
+      let fine=smoothstep(.343,.687,.478*rolling.r+.324*twist.g+.198*twist.b);
+      let wisps=(.049+1.717*curl+.911*rip)*(.269+1.51*fine);
+      let theta=sin(.641*x.z+.219*x.x-.134*t);
+      let shear=.443*theta+.863*wind.x+.721*wind.z;
+      let drift=x+vec3f(-.163*t+shear*height,-.145*t,.041*t-.089*height);
+      let wisp=volume(vec3f(.643*drift.x+.219*drift.z,.154*drift.y,.32*drift.z-.069*drift.x)+.047*rolling.rbg);
+      let jagged=bell((wisp.b+.172*(wisp.r-.5)-.569)*15.7);
+      let streamer=bell((wind.b-.214*wind.r+.27*wind.y-.017)*12.41);
+      let convect=smoothstep(.436,.704,.51*rolling.b+.269*twist.r+.221*wisp.y);
+      let veins=(.079+1.862*convect)*(.369+3.614*jagged+.681*streamer);
+      let threads=mix(.236+.922*wisps,.074+.823*wisps+.815*veins,heightD);
+      let uplift=.329+.913*smoothstep(.079,.334,air.y+.114*wind.g);
+      let layer=bell(height*4.381);
+      let knot=air.x*(.097+.936*threads*uplift+.414*layer);
+      let visible=farBank*baseAir*mix(.157,1.,opening)*smoothstep(.11,1.93,r);
+      // A gap in the cooling air lets separate source patches emerge.
+      let foot=x.xz-vec2f(.115,-.063)*t;
+      let columnWarp=.11*sin(.053*foot.y+.12*t)+.27*wind.y;
+      let sourceMask=volume(vec3f(foot.x*.061+columnWarp*.153,foot.y*.0191,.039*height-.0049*t));
+      let openingAir=smoothstep(.396,.688,.669*sourceMask.r+.331*sourceMask.g);
+      let streak=smoothstep(.146,.643,.45*rolling.x+.36*twist.b+.229*wind.g);
+      let broken=mix(.193+.924*streak,.095+1.604*openingAir,heightD);
+      let amount=knot*visible*(.017+.024*heightD)*broken*f.tune.y;
+      // Single scattering with extinction in front of each sample, so
+      // a dark gap stays transparent when looking across several banks.
+      let lit=sunFast(x);
+      let column=humidityAt(x+f.sun.xyz*.691);
+      let scattered=exp(-(.38*column.x+.14*air.x)*visible);
+      let direct=lit*scattered;
+      let warm=vec3f(1.134,1.049,.893)*(.638+rim*.73+.556*opening);
+      let cold=vec3f(.306,.419,.527)*(.399+.319*opening+.211*heightD);
+      let rimLight=(.194+.711*direct)*(.892+.19*curl+.069*twist.z)*(.719+.463*rim);
+      let radiance=cold+warm*rimLight;
+      let transmission=exp(-amount*w*step);
+      fogColor+=attenuation*(1.-transmission)*radiance;
+      attenuation*=transmission;
     }
   }
   let j=.5+.27*(jitter(v.pos.xy)-.5);
@@ -158,10 +146,8 @@ fn vaporColumn(x:vec3f)->f32{
     let heightProfile=mix(.142+.75*east,.893+.259*east,humid)*(.634+.76*crepuscular);
     pale+=vec3f(.634,.724,.82)*sunFast(x)*scattering*heightProfile;
   }
-  let transmittance=exp(-(fogD*.344+sprayD*.157)*step*f.tune.y);
-  let glow=vec3f(1.241,1.164,1.033)*(.941+.573*rim);
   let haze=pale*reach/16.*f.tune.z;
-  return vec4f(mix(glow,haze,transmittance),transmittance);
+  return vec4f(fogColor+attenuation*haze,attenuation);
 }
 // Low, backlit steam reflected just above the cold spring. The two banks
 // and the sunward opening are fixed in world coordinates.
@@ -181,12 +167,12 @@ fn steam(p:vec3f,ray:vec3f,t:f32)->vec3f{
   let eddies=volume(vec3f(q.x*.329-.023*t,q.y*.217,.015*t));
   let valley=.574+.782*smoothstep(.279,.719,.68*vaporLight+.23*eddies.x+.09*eddies.b);
   let wisp=volume(vec3f(q*vec2f(1.613,.326)+eddies.xy*.41+vec2f(-.108,.063)*t,t*.049)).gb;
-  let shimmer=.85+.291*smoothstep(.334,.687,.51*wisp.g+.247*granular.x+.243*granular.y);
+  let shimmer=.92+.161*smoothstep(.334,.687,.51*wisp.g+.247*granular.x+.243*granular.y);
   let thickness=(.33*rim+.67*body)*(.117+.84*vaporLight)*valley;
-  let light=vec3f(1.158,.947,.579)*(.244+.593*open);
+  let light=vec3f(1.147,.947,.608)*(.242+.593*open);
   let veil=smoothstep(.043,.28,-ray.y);
   let along=smoothstep(2.,15.,distance(p,f.eye.xyz))*(1.-.73*veil);
-  let blend=mix(1.348,.493,smoothstep(15.,26.,abs(q.y)));
+  let blend=mix(.934,.449,smoothstep(13.51,23.76,abs(q.y)));
   // The spring feeds sunlit streaks in cool, still pockets.
   let drift=volume(vec3f(.231*q.x-.011*t,.267*q.y+.01*t,.022*t));
   let pockets=smoothstep(.35,.651,.71*drift.r+.29*drift.g);
@@ -196,18 +182,22 @@ fn steam(p:vec3f,ray:vec3f,t:f32)->vec3f{
   let solar=normalize(f.sun.xz+vec2f(.00001));
   let sunward=smoothstep(.429,.792,dot(ray.xz,solar));
   let sunlight=sunward*(1.-smoothstep(.053,.089,-ray.y));
-  let pathSpread=mix(1.,.626,smoothstep(28.,38.,distance(p,f.eye.xyz)));
-  let streak=.71+.731*smoothstep(.377,.733,.54*turbulence.g+.46*wisp.r);
+  let layer=smoothstep(6.4,10.4,-q.y);
+  let upperAir=layer*(1.-smoothstep(13.7,20.47,-q.y));
+  let streak=.873+.348*smoothstep(.342,.756,.54*turbulence.g+.46*wisp.r);
   let arc=spot((q-vec2f(.13,-8.613))/vec2f(2.09,6.421));
   let steamLit=arc*sunward*(.453+.677*drift.g);
-  let lightPath=(1.32+.43*pockets)*(1.-.762*sunward+1.789*sunlight+.644*steamLit)*pulses*(.789+.361*shadowEdge)*pathSpread*streak;
-  return light*thickness*along*blend*f.tune.y*shimmer*lightPath;
+  let lightPath=(1.32+.43*pockets)*(1.-.762*sunward+1.789*sunlight+.644*steamLit)*pulses*(.789+.361*shadowEdge)*streak;
+  let diffusion=smoothstep(10.7,26.1,length(q))*smoothstep(.045,.307,-ray.y+.13);
+  let field=humidityAt(p+vec3f(.0,.217,.0));
+  let resident=clamp(.489+.601*field.x+.169*field.y,.29,1.377);
+  return light*mix(thickness,.481,diffusion*.149)*along*blend*f.tune.y*shimmer*lightPath*(1.+upperAir*.339)*resident;
 }
 fn tintBelow(c:vec3f,dist:f32,depthY:f32)->vec3f{
   let light=exp(-max(depthY,0.)*.061);
   let eyeDepth=smoothstep(0.,1.57,-f.eye.y);
-  let transmit=exp(-dist*mix(mix(vec3f(.424,.124,.106),vec3f(.319,.118,.106),eyeDepth),fluxAbsorb(profiles[1],dist)*vec3f(.424,.584,.581),.563));
-  let scatter=mix(vec3f(.0013,.128,.198),vec3f(.016,.159,.187),eyeDepth)*light;
+  let transmit=exp(-.891*dist*mix(mix(vec3f(.424,.124,.106),vec3f(.319,.118,.106),eyeDepth),fluxAbsorb(profiles[1],dist)*vec3f(.424,.584,.581),.563));
+  let scatter=mix(vec3f(.0013,.128,.198),vec3f(.008,.116,.146),eyeDepth)*light;
   return mix(scatter,c,transmit)*f.water.rgb;
 }
 fn suspended(eye:vec3f,ray:vec3f,d:f32)->vec3f{
@@ -232,18 +222,31 @@ fn suspended(eye:vec3f,ray:vec3f,d:f32)->vec3f{
   return flecks;
 }
 fn submerged(eye:vec3f,ray:vec3f,d:f32,j:f32,c:vec3f)->vec3f{
-  let reach=min(20.,d);
-  var sum=vec3f(0.);
-  for(var i=0;i<13;i++){
-    let p=eye+ray*(f32(i)+j)*reach/13.;
-    let q=p.xz-p.y*f.sun.xz*.891;
-    let stream=textureSampleLevel(waves,tiled,q*.212+f.eye.w*vec2f(.005,.0018),1.);
-    let fine=volume(vec3f(q*.129+vec2f(.0017,-.0071)*f.eye.w,p.y*.0123));
-    let fleck=.11+.84*smoothstep(.26,.688,.83*fine.g+.17*fine.r);
-    let l=(stream.a*stream.a+stream.b*.16)*(.12+fleck*.78);
-    sum+=sunFast(p)*l*vec3f(.022,.039,.038)*exp(.178*p.y);
+  let reach=min(19.,d);
+  let light=transmittedSun();
+  let cosTheta=dot(light,ray);
+  let phase=.67+1.29*pow(max(.0,cosTheta),3.2);
+  let steps=24;
+  let dl=reach/f32(steps);
+  let origin=projectedSkin(eye);
+  let span=ray.xz-ray.y*(light.xz/light.y);
+  var sum=0.;
+  var s=dl*(.276+.448*j);
+  for(var i=0;i<steps;i++){
+    let q=origin+s*span;
+    let h=max(.0,-eye.y-s*ray.y);
+    let rays=focusedAt(q);
+    let spread=focusing(rays.rgb,h+.47);
+    let v=powerPeak(spread);
+    let veil=lantern(q,f.eye.w);
+    let shaft=smoothstep(.273,.928,veil);
+    let bundle=(.057+.92*shaft*shaft)*(.139+.243*spread+1.69*v);
+    let open=.03+.97*rays.a;
+    sum+=bundle*open*exp(-.182*h-.143*s);
+    s+=dl;
   }
-  return tintBelow(c,d,-eye.y)+sum*reach/13.+suspended(eye,ray,d);
+  let glow=vec3f(.026,.046,.041)*(phase*dl*sum);
+  return tintBelow(c,d,-eye.y)+glow+suspended(eye,ray,d);
 }
 fn wake(p:vec2f)->vec4f{
   var g=vec2f(0.);
@@ -316,12 +319,21 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
   let remote=smoothstep(1.71,8.9,abs(r0.a));
   let grazing=1.-smoothstep(.048,.195,view);
   let spread=vec2f(1.-.183*remote,1.-.287*remote)*(1.-.217*grazing);
-  let offset=clamp(bend,vec2f(-.079),vec2f(.079))*mix(.26,1.017,distScale)*spread;
+  // The short gravity waves spread the reflected ray mostly across the
+  // elevation of the visible sky. Restore the full angular range for wakes.
+  let calm=1.-smoothstep(.0024,.027,length(ripple.xy)+length(trail.xy)+length(simulation.xy));
+  let surfaceWind=select(smoothstep(.003,.672,f.tune.w),0.,below);
+  let facets=surfaceWind*calm*smoothstep(.193,.794,abs(r0.a))*(1.-smoothstep(.331,.581,view))*(1.-.655*remote);
+  let offset=clamp(bend,vec2f(-.079),vec2f(.079))*mix(.26,1.017,distScale)*spread*(1.-.207*facets);
   let m=mirrorUV+offset;
   let planar=textureSampleLevel(reflected,linearClamp,m,0.);
   let airy=remote*(.63+.37*grazing);
-  let blur=(vec2f(.00082,.00069)+airy*vec2f(.00147,.00339)+abs(offset)*(.371+.691*mode.rough.y))*mix(.762,1.096,field.b);
-  let skew=vec2f(blur.x,-blur.y);
+  let sigma=(vec2f(.00082,.00069)+airy*vec2f(.00147,.00339)+abs(offset)*(.371+.691*mode.rough.y))*mix(.762,1.096,field.b);
+  let up=f.mirrorVP[1];
+  let jacobian=abs(up.y*px.w-up.w*px.y)*(.5*d*.43+1.15)/max(.004,px.w*px.w);
+  let stretch=min(.0073,jacobian*.00914)*(.491+.72*crossField.a);
+  let blur=vec2f(sigma.x*(1.-.294*facets),sigma.y+facets*stretch);
+  let skew=vec2f(blur.x,-blur.y*(1.-.619*facets));
   let samples=textureSampleLevel(reflected,linearClamp,m+blur,0.).rgb+
               textureSampleLevel(reflected,linearClamp,m-blur,0.).rgb+
               textureSampleLevel(reflected,linearClamp,m+skew,0.).rgb+
@@ -329,8 +341,14 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
   let weight=.147*smoothstep(.083,.668,abs(planar.a));
   let fidelity=1.-smoothstep(.86,4.13,abs(planar.a));
   let detail=clamp(planar.rgb-samples*.25,-.59*planar.rgb,vec3f(1.));
-  let softness=.073+.394*smoothstep(9.,19.,d)+.293*remote;
-  let mirrored=vec4f(mix(planar.rgb,samples*.25,weight+softness)+detail*(.27*fidelity),planar.a);
+  let softness=.041+.384*smoothstep(9.,19.,d)+.262*remote;
+  // The edge of the root and a sunlit leaf can occupy one footprint.
+  // Give less weight to the wide lobe where their radiances diverge.
+  let avg=samples*.25;
+  let edgeLuma=abs(lum(planar.rgb)-lum(avg))/(.036+lum(planar.rgb)+lum(avg));
+  let interaction=smoothstep(.414,.881,edgeLuma)*facets;
+  let affinity=mix(weight+softness,.568,facets)*(1.-.731*interaction);
+  let mirrored=vec4f(mix(planar.rgb,avg,affinity)+detail*(.393*fidelity*(1.-.693*facets)),planar.a);
   let edge=min(min(m.x,m.y),min(1.-m.x,1.-m.y));
   let fill=select(skyColor(dRay),vec3f(.007,.117,.161),below);
   var mirror=mix(fill,mirrored.rgb,smoothstep(-.027,.001,edge));
@@ -352,16 +370,23 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
     through=tintBelow(through,dist,-other.a)*(1.-shelter*.399);
     let haze=smoothstep(.4,8.7,mirrored.a);
     let overhead=smoothstep(45.,270.,mirrored.a);
-    let vent=spot((q-vec2f(-1.81,3.019))/vec2f(1.31,1.667));
+    let vent=spot((q-vec2f(-1.827,3.016))/vec2f(1.321,1.664));
     let silt=spot((q-vec2f(1.12,2.71))/vec2f(1.16,2.6));
     let reflectedSun=spot((q-vec2f(1.42,1.36))/vec2f(.92,3.1));
-    mirror*=mix(1.58+haze*.673,.56,overhead)*(1.-.819*vent);
-    mirror*=1.-.48*silt;
+    mirror*=mix(1.48+haze*.726,.56,overhead)*(1.-.802*vent);
+    mirror*=1.-.462*silt;
     mirror=mirror/(1.+.127*lum(mirror));
+    let wetForest=haze*(1.-overhead)*smoothstep(.107,.221,view)*(1.-smoothstep(.381,.6,view));
+    let scattered=clamp((lum(mirrored.rgb)-.141)*.831,-.11,.092);
+    mirror*=1.+wetForest*scattered-.137*facets*fidelity;
+    // Shade from the east ridge leaves a cooler patch behind the root.
+    // The mist along the jet above it still catches the early light.
+    let eastShade=bell((q.y+3.19)*.249)*smoothstep(-.94,3.26,q.x);
+    mirror*=1.-eastShade*wetForest*vec3f(.301,.164,.142);
     mirror+=reflectedSun*vec3f(.059,.048,.022)*(.19+crossField.b);
     through*=.947-.578*pow(1.-view,2.);
     let current=vent*smoothstep(2.13,3.73,q.y);
-    through*=vec3f(1.-vent*.431,1.+current*.387,1.+current*.803);
+    through*=vec3f(1.-vent*.497,1.+current*.387,1.+current*.803);
     through*=vec3f(1.+.952*silt,1.-.672*silt,1.-.624*silt);
     let pool=spot((q-vec2f(-.89,4.91))/vec2f(1.46,1.41));
     let spring=spot((q-vec2f(.162,5.367))/vec2f(2.19,.926));
@@ -381,11 +406,11 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
     let trees=spot((q-vec2f(3.139,-.758))/vec2f(2.28,3.904));
     let organic=.49+.47*seam.g+.27*warmRipples.g;
     let visibility=smoothstep(.129,.83,dist);
-    through*=1.-vec3f(.451,.741,.781)*overhang*organic;
+    through*=1.-vec3f(.387,.439,.493)*overhang*organic;
     through*=1.+vec3f(.431,.311,.232)*east*organic;
     through+=vec3f(.0083,.056,.071)*terrace*visibility*(.51+seam.r);
     through*=1.-vec3f(-.298,.239,.249)*channel;
-    mirror*=1.-.374*trees-.517*left-.357*overhang;
+    mirror*=1.-.374*trees-.517*left-.214*overhang;
     mirror*=1.+.193*east;
     through*=1.-.39*trees-.457*left;
     // Calcium-rich water flows from the shaded vent. The pale shelf
@@ -422,7 +447,7 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
     through=mix(through,max(vec3f(0.),(through-vec3f(.004,.119,.163))*vec3f(1.061,1.117,1.097)+vec3f(.002,.128,.157)),bowl);
     let mint=spot((q-vec2f(.212,5.96))/vec2f(1.1,.866));
     through*=vec3f(1.-bowl*(.211+.416*springLight),1.+.039*uplift,1.+.063*uplift);
-    through*=1.+mint*vec3f(.144,.148,.183);
+    through*=1.+mint*vec3f(.047,-.057,-.021);
     mirror*=1.-bowl*vec3f(.147,.087,.041)*(.53+.83*springLight);
     mirror+=bowl*vec3f(.023,.038,.034)*(beam-.43);
     let absorptivity=clamp((dRay.y-.096)*7.,.0,1.);
@@ -437,7 +462,7 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
     let darkCeiling=smoothstep(.262,.491,view)*overhang*overhang*overhang;
     let causticHue=smoothstep(.019,.194,lum(through));
     through*=1.+limestone*blueAir*(.246*causticHue-.138);
-    through*=1.-vec3f(.18,.501,.579)*darkCeiling;
+    through*=1.-vec3f(.153,.361,.417)*darkCeiling;
     // The submerged bark occupies a shadowed path with little backscatter.
     let shelterLine=shadowed*smoothstep(.223,.414,view);
     through*=1.-shelterLine*vec3f(.017,.078,.016);
@@ -453,7 +478,13 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
     let springTone=clamp(springLight+.48*pool,.0,1.);
     let hazeGain=1.-physical/max(.003,fresnel);
     let skylightLoss=polar*(.069+.311*springTone)*(1.-overhead*.64)*hazeGain;
-    mirror*=1.-skylightLoss*vec3f(1.219,.94,.827);
+    mirror*=1.-skylightLoss*vec3f(1.167,.94,.827);
+    // Openings between the trees give clearer high-angle reflections of
+    // the far bank. The near-bottom penumbra still transmits through it.
+    let shallowView=smoothstep(.264,.447,view)*(1.-smoothstep(.453,.632,view));
+    let softReflection=shallowView*openSky*(1.-overhead);
+    mirror*=1.+softReflection*vec3f(.345,.273,.239);
+    through*=1.-softReflection*.217*shadowed;
     // Red light is absorbed first along the deeper optical path.
     let springDepth=bowl*blueAir*(.137+.716*springTone)*limestone;
     let extinction=exp(-springDepth*vec3f(.257,.177,.101));
@@ -482,8 +513,8 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
         optical+=vaporColumn(at);
       }
       // Colder water from the deep spring produces less evaporation.
-      let heat=1.-.737*vent-.138*silt;
-      let density=optical*ds*.137*heat*f.tune.y;
+      let heat=1.-.753*vent-.133*silt;
+      let density=optical*ds*.142*heat*f.tune.y;
       let coldAir=vec3f(1.157,1.109,1.043);
       let lift=smoothstep(.267,.691,warmRipples.x);
       mirror=mix(coldAir,mirror,exp(-density*(.883+.289*lift)));
@@ -511,13 +542,17 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
   let flashes=pow(sat(ridges.a*.93+.361*fine.a),6.61)*survival;
   let microGlint=flashes*direct*smoothstep(.03,.63,dot(ray,f.sun.xyz))*.144*f.tune.w;
   let sparkle=vec3f(1.,.967,.821)*(spec+glint+microGlint+.032*contact+.72*ripple.z+.17*ripple.w);
-  var color=mix(through,mirror,fresnel);
+  let lowRim=(1.-smoothstep(.19,.399,abs(planar.a)))*(1.-smoothstep(.041,.173,lum(planar.rgb)));
+  let reflectedShade=lowRim*smoothstep(.058,.217,view)*(1.-smoothstep(.291,.578,view));
+  let coefficient=select(fresnel+.393*reflectedShade*(1.-fresnel),fresnel,below);
+  var color=mix(through,mirror,coefficient);
   if(!below){
     // Wide-gamut mineral response, in linear light. Only the blue-green
     // component survives long paths through the cold spring.
     let mineral=max(.0,color.g-color.r);
     let bounce=smoothstep(.083,.34,through.g)*(.614+.731*field.b);
-    let red=max((.168+.198*bounce)*color.r,color.r-.319*mineral);
+    let forward=bell((view-.414)*9.47)*sat(lum(through)*3.17);
+    let red=max((.176+.207*bounce)*color.r,color.r-(.302-.053*forward)*mineral);
     let green=color.g+.041*mineral;
     let blue=color.b+.053*mineral;
     let clear=smoothstep(.009,.113,mineral);
@@ -532,16 +567,22 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
     let near=spot((q-vec2f(.237,.754))/vec2f(1.196,1.562));
     let mist=smoothstep(.014,.31,abs(other.a))*smoothstep(1.53,7.4,d)*smoothstep(.02,.24,mirrored.a);
     let soft=bell((view-.19)*5.73);
-    let glade=(.139*near+.026*soft)*(1.-.784*smoothstep(.31,.528,view));
-    let suspension=.291+1.194*noise(q*.63-.028*t);
+    let glade=(.132*near+.013*soft)*(1.-.784*smoothstep(.31,.528,view));
+    let suspension=.281+1.18*noise(q*.63-.028*t);
+    let freeAir=smoothstep(.19,.779,abs(mirrored.a));
     color+=vec3f(.861,.947,.977)*mist*glade*veil*suspension*f.tune.y;
     let bloom=bell((q.x-.191)*1.86)*bell((q.y-1.37)*1.58);
-    color+=vec3f(.981,1.081,1.127)*bloom*(.08+.21*veil)*suspension;
+    color+=vec3f(.981,1.081,1.127)*bloom*(.071+.201*veil)*suspension*(.39+.61*freeAir);
     // Silvered backlight and damp wood where the spring undercuts the bank.
     let lee=spot((q-vec2f(-.849,.456))/vec2f(.894,.41));
     let glimmer=spot((q-vec2f(.817,-.038))/vec2f(.319,.143));
     color*=1.-lee*vec3f(.846,.571,.471);
-    color+=lee*vec3f(.001,.053,.074);
+    let shelf=1.-smoothstep(.019,.086,lum(object.rgb));
+    color+=lee*vec3f(.001,.074,.086)*(1.-.124*reflectedShade);
+    // A dark object close to its own submerged shadow shields both paths
+    // from skylight. The longer path under the root leaves only blue-green.
+    let occlusion=reflectedShade*shelf*(1.-smoothstep(.41,1.53,abs(object.a)));
+    color*=1.-occlusion*vec3f(.511,.218,.11);
     let glintArea=smoothstep(.24,.684,field.a+.29*crossField.g+.14*noise(q*7.9));
     color+=glimmer*vec3f(1.038,.989,.834)*(.033+1.56*glintArea)*(.39+.62*direct);
     color+=steam(P,ray,t);

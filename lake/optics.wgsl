@@ -64,11 +64,11 @@ fn ambient(uv:vec2f,q:vec3f,n:vec3f,d:f32,seed:f32)->f32{
   c+=min(bloom,vec3f(13.))*.0134;
   let aerial=smoothstep(20.,56.,d);
   if(aerial>.001&&!water){
-    let offset=px*vec2f(1.16,.57);
+    let offset=px*vec2f(1.29,.694);
     let skew=vec2f(-offset.y,offset.x);
     let blur=.25*(hdr(uv+offset)+hdr(uv-offset)+hdr(uv+skew)+hdr(uv-skew));
     let l=lum(blur);
-    c=mix(c,blur,aerial*clamp(.163+l*.126,.17,.316));
+    c=mix(c,blur,aerial*clamp(.247+l*.211,.25,.447));
     c+=aerial*min(bloom,vec3f(3.69))*.0181;
   }
   let vignette=1.-.135*dot((uv-.5)*1.46,(uv-.5)*1.46);

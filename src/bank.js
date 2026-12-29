@@ -5,7 +5,8 @@ const root='./assets/';
 const release=location.hostname==='tmt2077.github.io'?'https://raw.githubusercontent.com/tmt2077/verdant-waters/main/docs/assets/':root;
 const store=globalThis.caches?.open('verdant-waters-v1').catch(()=>null);
 const received=new Map(),queue=[];
-let capacity=5,secret;
+const modest=navigator.connection?.saveData||navigator.deviceMemory<=4;
+let capacity=modest?5:8,secret;
 export function keyReady(){
   const id=location.hash.slice(1).trim();
   if(!/^[a-zA-Z0-9_-]{43}$/.test(id))return false;
@@ -44,7 +45,7 @@ async function chunk(name,idx,track){
   const retry=new Promise(r=>{trigger=r});
   function heartbeat(){
     clearTimeout(retryTimer);
-    if(!retrying&&!finished)retryTimer=setTimeout(trigger,4300);
+    if(!retrying&&!finished)retryTimer=setTimeout(trigger,6400);
   }
   async function get(path){
     const response=await fetch(path,{credentials:'omit',referrerPolicy:'no-referrer',signal});

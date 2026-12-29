@@ -41,29 +41,28 @@ fn ambient(uv:vec2f,q:vec3f,n:vec3f,d:f32,seed:f32)->f32{
   return clamp(1.-sum*.17,.37,1.);
 }
 fn lightMist(eye:vec3f,ray:vec3f,d:f32,j:f32)->vec3f{
-  let step=min(d,39.)/20.;
+  let step=min(d,39.)/24.;
   var light=vec3f(0.);
-  let halo=pow(sat(dot(f.sun.xyz,ray)),5.);
-  let dir=vec3f(.989,1.,.874)*(.0076+.037*halo);
-  let haze=vec3f(.00131,.00159,.00134);
-  for(var i=0u;i<20u;i++){
+  let sunAxis=f.sun.xz/max(.1,f.sun.y);
+  let halo=pow(sat(dot(f.sun.xyz,ray)),4.);
+  let source=vec3f(1.,.959,.844)*(.0108+.059*halo);
+  for(var i=0u;i<24u;i++){
     let r=step*(f32(i)+j);
     let p=eye+ray*r;
     let sc=sunXYZ(p);
-    let sun=textureSampleCompareLevel(zsun,shadowSamp,sc.xy,sc.z-.00006);
-    let mist=falloff((p-vec3f(-.076,7.9,-11.7))/vec3f(2.83,4.84,4.69));
+    let sun=textureSampleCompareLevel(zsun,shadowSamp,sc.xy,sc.z-.000047);
+    let gorge=falloff((p-vec3f(-.076,7.9,-11.7))/vec3f(2.83,4.84,4.69));
     let cloud=falloff((p-vec3f(-1.6,.52,-15.6))/vec3f(2.2,.79,2.7));
-    // Thin, angled beams pick out the humid air in the break in the canopy.
-    let m=p.xz-vec2f(-.135,-.31)*p.y;
-    let beam=exp(-dot(pow(abs(m-vec2f(-.69,-6.72)),vec2f(2.)),vec2f(8.91,.75)))+
-             .8*exp(-dot(pow(abs(m-vec2f(1.44,-8.64)),vec2f(2.)),vec2f(3.73,.41)))+
-             .57*exp(-dot(pow(abs(m-vec2f(.69,-8.04)),vec2f(2.)),vec2f(17.2,.75)));
-    let canopyLight=falloff((p-vec3f(1.3,2.781,-9.261))/vec3f(1.94,2.52,3.4));
-    let drifting=falloff((p-vec3f(-2.,3.67,-12.12))/vec3f(2.53,2.078,2.34));
-    let v=.113+1.08*mist+cloud*.077+beam*1.31;
-    light+=step*vec3f(.00191,.00207,.00241)*(1.16*canopyLight+.292*drifting)*(.64+.36*sun);
-    light+=step*vec3f(.0111,.01186,.00983)*(beam*mist)*smoothstep(.36,7.36,p.y);
-    light+=step*(sun*dir*v+haze*(mist*1.41+cloud*.63))*smoothstep(.2,5.7,r);
+    // Project every canopy opening along the actual solar ray. Both the
+    // reflected surface and suspended water see the same light direction.
+    let m=p.xz-sunAxis*p.y;
+    let canopy=falloff((p-vec3f(.92,3.7,-8.8))/vec3f(2.25,3.714,4.17));
+    let front=falloff((p-vec3f(.194,2.16,1.13))/vec3f(2.6,2.16,4.1));
+    let heat=smoothstep(.29,.699,.67*noise(m*1.756)+.33*noise(m*5.19));
+    let through=(.093+.61*heat+1.13*heat*heat)*sun;
+    let fall=smoothstep(.0,2.64,r)*exp(-.0127*r);
+    let moisture=.137+.48*front+1.59*canopy+1.22*gorge+.31*cloud;
+    light+=step*fall*(source*through*moisture+vec3f(.00118,.00134,.00144)*(.18+.642*canopy+1.272*gorge+.684*cloud));
   }
   return light;
 }

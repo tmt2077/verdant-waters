@@ -1,4 +1,4 @@
-import {openField,graphics} from './field.js';
+import {openField,graphics,prepareField,primeFallsMaterials} from './field.js';
 import {asset,keyReady,sizes,trimCache} from './bank.js';
 import {navigation,clamp} from './flow.js';
 import {expedition} from './expedition.js';
@@ -16,7 +16,7 @@ let pinch=null,lastTouch=-Infinity,shiftTimer;
 window.waterQuality=()=>quality;
 const coarse=matchMedia('(pointer:coarse)').matches;
 const lightDevice=coarse||navigator.deviceMemory<=4;
-const sceneFiles={falls:['geometry','shading','skylight','navigation','fallsRays','fallsBed','plunge','headwater','originFX','shaftAir','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine'],lake:['geometry','shading','lakeWorld','lakeMaterials','lakeRays','lakeBed','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine']};
+const sceneFiles={falls:['geometry','shading','skylight','navigation','fallsRays','fallsBed','plunge','headwater','originFX','shaftAir','intake','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine'],lake:['geometry','shading','lakeWorld','lakeMaterials','lakeRays','lakeBed','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine']};
 const loads={falls:0,lake:0},amount={};
 const playWater=window.waterPlay=expedition({
   scene:()=>page,ready:()=>ready,reveal,read,coarse,
@@ -61,7 +61,7 @@ function showPreview(scene,version){
 // unconsumed requests for the current scene live in this map.
 function openAhead(scene){
   const ids=scene==='lake'?['geometry','shading','lakeWorld','lakeMaterials']:
-                           ['geometry','shading','skylight','navigation'];
+                           ['skylight','geometry','navigation'];
   for(const k of ids){
     const request=fetchRange(k,scene);
     opening.set(scene+'/'+k,request);
@@ -226,6 +226,12 @@ async function switchTo(dest){
   refresh();
   try{
     opening.clear();
+    if(isNew&&!other){
+      prepareField();
+      const surface=fetchRange('shading',page);
+      opening.set('falls/shading',surface);
+      surface.then(primeFallsMaterials).catch(()=>{});
+    }
     const lighting=playWater.load(page);
     if(isNew)openAhead(page);
     await lighting;

@@ -60,9 +60,12 @@ fn world(uv:vec2f,z:f32)->vec3f{
   return v.xyz/v.w;
 }
 fn vis(p:vec3f,n:vec3f)->f32 {
-  let t=sunXYZ(p+n*.021);
+  // Bias along the sun-facing side of the geometric normal. Normal maps
+  // change scattering without moving the actual shadow receiver.
+  let bias=.004+.012*(1.-abs(dot(n,f.sun.xyz)));
+  let t=sunXYZ(p+select(-n,n,dot(n,f.sun.xyz)>=0.)*bias);
   let r=vec2f(1.1)/vec2f(textureDimensions(zsun));
-  let z=t.z-.00022;
+  let z=t.z-.000096;
   let o=vec2f(.775,.413)*r;
   var sum=textureSampleCompareLevel(zsun,shadowSamp,t.xy+o,z);
   sum+=textureSampleCompareLevel(zsun,shadowSamp,t.xy-o,z);
@@ -167,7 +170,9 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
   let ux=dpdx(uv);let uy=dpdy(uv);
   let q=cross(dy,n);let r=cross(n,dx);
   let t=q*ux.x + r*uy.x; let b=q*ux.y + r*uy.y;
-  let inv=inverseSqrt(max(max(dot(t,t),dot(b,b)),1e-14));
+  // dpdy runs down the render target. Preserve world-space normal relief
+  // when the reflected view reverses its handedness.
+  let inv=sign(dot(dx,q))*inverseSqrt(max(max(dot(t,t),dot(b,b)),1e-14));
   return normalize(n*sqrt(max(.055,1.-dot(m,m)))+inv*(t*m.x+b*m.y));
 }
 fn lightGround(v:VOut)->vec4f{
@@ -200,7 +205,8 @@ fn lightGround(v:VOut)->vec4f{
   let map=detailMap.rg*2.-1.;
   let leaf=mat.kind==2. || mat.kind==3. || (mat.kind>4. && !colony) || needle;
   let V=normalize(f.eye.xyz-p);
-  let L=f.sun.xyz;
+  let bent=.75018755*f.sun.xz;
+  let L=select(f.sun.xyz,vec3f(bent.x,sqrt(max(.001,1.-dot(bent,bent))),bent.y),p.y<0.);
   let d=distance(f.eye.xyz,p);
   let back=dot(v.n,V)<0.;
   let n0=select(v.n,-v.n,back)*inverseSqrt(max(dot(v.n,v.n),.00001));
@@ -435,7 +441,7 @@ fn lightGround(v:VOut)->vec4f{
     if(mat.kind==7.){base=mix(vec3f(.98,.17,.36),vec3f(.99,.64,.76),uv.y)*1.16;}
   }
   let ao=skyOcclusion(p+n0*.16);
-  let shadow=vis(p,N)*dynamicLight(p);
+  let shadow=vis(p,n0)*dynamicLight(p);
   let nl=clamp(dot(N,L),0.,1.);
   let hemi=N.y*.45+.55;
   let high=clamp((p.y-2.)*.088,0.,1.);
@@ -443,7 +449,9 @@ fn lightGround(v:VOut)->vec4f{
   let nv=clamp(dot(N,V),0.,1.);
   let fresnel=.032+.968*pow(1.-nv,5.);
   let trans=clamp(-dot(V,L),0.,1.);
-  let incidence=select(nl,.19+.53*abs(dot(n0,L))+.45*trans*trans,leaf);
+  let wrap=clamp01((dot(N,L)+.18)*.8475);
+  let backlit=clamp01(-dot(n0,L));
+  let incidence=select(nl,.094+.752*wrap+(.36+.266*trans)*backlit,leaf);
   let spec=pow(max(dot(N,halfV),0.),max(6.,2./(rough*rough*rough)-1.));
   // Secondary light bounced from the opening and pale river stones
   let glade=falloff((p-vec3f(3.34,.22,-2.37))/vec3f(1.97,1.6,4.76));
@@ -452,7 +460,8 @@ fn lightGround(v:VOut)->vec4f{
   let overhang=falloff((p-vec3f(-4.07,5.8,3.7))/vec3f(2.23,3.44,3.76));
   let opening=falloff((p-vec3f(.29,6.1,-5.3))/vec3f(2.47,4.09,2.63));
   let drift=falloff((p-vec3f(-1.,8.,-10.))/vec3f(4.7,5.2,4.65));
-  let dapple=smoothstep(.28,.73,noise(p.xz*2.1+p.y*vec2f(.72,.51))*.63+noise(p.xz*5.4+p.y*1.7)*.37);
+  let atWater=p.xz-p.y*(L.xz/max(.06,L.y));
+  let dapple=smoothstep(.291,.712,noise(atWater*1.756)*.55+noise(atWater*5.19)*.29+noise(atWater*12.52)*.16);
   let amp=(.056+.98*ao)*(.36+.67*hemi);
   let sky=vec3f(.5,.65,.68)*amp*mix(.47,.84,high)*f.tune.y;
   let groundBounce=vec3f(.044,.061,.031)*(.34+.84*ao)+vec3f(.21,.16,.079)*glade*.8;
@@ -467,13 +476,17 @@ fn lightGround(v:VOut)->vec4f{
   let overhead=falloff((p-vec3f(.07,8.3,-3.3))/vec3f(1.99,3.5,5.6));
   let filtered=(.44+.86*dapple)*(.62+.46*ao);
   let spots=glade*(.32+1.54*dapple)+drift*(.22+.57*dapple)+filtered*(bamboo*2.17+nearMoss*.42+overhang*.18+opening*1.44+sideGlow*.98+shaft*1.72+silt*.81+leftBank*.78+glint*2.74+canopy*.38+shelfLight*.76+overhead*1.07);
-  let direct=vec3f(1.,.923,.718)*(sunlight*incidence+spots*(.23+.76*hemi));
+  // Local sky openings add diffuse bounce. Only the visible sun can make
+  // a sharp highlight or illuminate the thin side of a backlit leaf.
+  let openingGain=spots*(.55+.45*ao)*(.128+.544*hemi);
+  let shaftGain=shadow*incidence*(.127+.496*spots);
+  let direct=vec3f(1.,.929,.747)*(sunlight*incidence+shaftGain)+vec3f(.941,.955,.786)*openingGain;
   var c=base*(sky+groundBounce+direct);
   if(leaf){
-    c+=base*vec3f(1.,1.02,.45)*(.18+trans*.46)*sunlight;
+    c+=base*vec3f(1.,1.02,.45)*(.055+.494*backlit*(.57+trans*trans))*sunlight;
     c*=.7+.45*ao;
   }
-  c+=vec3f(1.,.975,.88)*gloss*spec*(.076+.95*fresnel)*(.12+sunlight+spots);
+  c+=vec3f(1.,.975,.88)*gloss*spec*(.076+.95*fresnel)*(.095*ao+sunlight+spots*shadow)*smoothstep(.0,.211,nl);
   c+=sky*fresnel*gloss*.41;
   if(p.y<0.){
     c*=vec3f(.81,1.,.88);
@@ -484,16 +497,16 @@ fn lightGround(v:VOut)->vec4f{
   let pocket=falloff(delta/vec3f(5.65,5.63,5.13))*smoothstep(-.25,.17,p.y);
   let wall=falloff(delta/vec3f(2.53,4.78,2.68));
   let bankLeft=falloff((p-vec3f(-3.15,2.57,-13.63))/vec3f(1.68,3.73,3.71));
-  let lamp=normalize(vec3f(-1.76,5.97,-11.93)-p);
+  let lamp=L;
   let skyGap=clamp01(dot(lamp,N));
   let mistBlue=vec3f(.95,1.01,1.014);
   let cauldron=falloff((p-vec3f(-1.58,.48,-15.71))/vec3f(2.04,1.69,2.56));
-  let side=clamp01(dot(N,normalize(vec3f(-1.63,2.16,-15.)-p)));
+  let side=clamp01(dot(N,L));
   let reflected=vec3f(.57,.98,.955)*cauldron*(.035+.135*side);
   let rain=clamp(.24+.73*dapple+.37*ao,.11,1.2);
   let irradiance=(.34+.57*skyGap+.2*side)*(.34+.9*rain)*(.46+.8*ao);
   if(leaf){
-    let wetEdge=clamp01(dot(N,normalize(lamp+V)));
+    let wetEdge=clamp01(dot(N,halfV));
     let leafPattern=smoothstep(.09,.59,seed*.57+.24*dapple+.19*mt.g);
     let chlor=vec3f(.836,.816,.573)*(.081+.071*leafPattern+.422*bankLeft);
     let thinLight=abs(dot(N,lamp))*.91+.2;
@@ -516,7 +529,7 @@ fn lightGround(v:VOut)->vec4f{
     let lipSide=falloff((p-vec3f(-.738,3.71,-16.08))/vec3f(1.04,1.2,1.51));
     let scl=clamp(.99*boulder+.74*lipSide,0.,1.);
     let fresh=mix(mix(base,dampRock,bare),darkStone*grit,scl*.7);
-    let angle=pow(clamp01(dot(tn,normalize(lamp+V))),13.);
+    let angle=pow(clamp01(dot(tn,halfV)),13.);
     let mossOnSlab=falloff((p-vec3f(.07,.82,-15.37))/vec3f(.73,1.36,.676));
     let lichen=clamp(.81+1.16*noise(p.xz*4.04+p.y*2.51)+.73*noise(p.xy*7.63-p.z*4.21),.0,1.92);
     let wetLight=mistBlue*(.066+.45*irradiance+.067*side)+reflected+lipSide*vec3f(.617,.55,.35)*(.76+1.24*skyGap);
@@ -721,7 +734,7 @@ fn lightGround(v:VOut)->vec4f{
     let forestEdge=1.-smoothstep(-17.,-14.7,p.z);
     let terraceLeaf=smoothstep(2.16,5.18,p.x);
     let pigment=select(smoothstep(-.006,.042,c.g-c.r),0.,cove&&(tissue==10.||tissue==14.));
-    let cuticle=pow(clamp01(dot(N,normalize(mix(lamp,L,.38)+V))),21.);
+    let cuticle=pow(clamp01(dot(N,halfV)),21.)*(.142+.858*shadow);
     let bounceLight=vec3f(.61,.81,1.)*(.0018+.005*skylight+.038*cuticle*(.29+.91*skylight));
     let young=clamp01(seed*.46+.34*dapple+.26*abs(n0.y));
     lit=mix(c,c*mix(vec3f(.854,.997,1.061),vec3f(1.046,1.013,1.027),young)+vec3f(0.,0.,.041+.204*terraceLeaf)*c.g+bounceLight,pigment);
@@ -750,7 +763,7 @@ fn lightGround(v:VOut)->vec4f{
     // Reuse the moss scan, sampled on all three axes, to break up the two wet shelves.
     let shelf=falloff((p-vec3f(.81,.79,-14.67))/vec3f(1.26,.69,1.15));
     let seep=clamp01(1.04*shelf+.69*sideMoss+.39*rightLedge);
-    let wetSpec=pow(clamp01(dot(tn,normalize(lamp+V))),22.);
+    let wetSpec=pow(clamp01(dot(tn,halfV)),22.)*(.209+.791*shadow);
     let rim=clamp01(wet+.61*wall+.67*closeWall+.28*pocket)*(.061+.31*openSky+.37*skyGap+.72*side)*(1.-.7*mossWeight);
     lit*=mix(vec3f(1.),vec3f(.899,.928,.743),seep);
     let rimLight=falloff((p-vec3f(-.147,1.007,-15.27))/vec3f(.361,.271,.322));
@@ -770,6 +783,45 @@ fn lightGround(v:VOut)->vec4f{
     lit*=mix(1.,ambientGain,.653)*(1.-.227*underBough-.651*overlook-.289*west*grotto-.085*trellis);
   }else if(mat.kind==4.){
     lit+=base*vec3f(.73,.49,.16)*max(glade,.49*fringe)*(.42+.6*dapple);
+  }
+  // At the head of the fall, the open slot over the feeder stream
+  // provides a second lobe of skylight. Reuse the scan's triplanar
+  // surface relief for small wet mineral seams and moss caps.
+  let headDelta=p-vec3f(-1.46,4.99,-17.83);
+  let slot=falloff(headDelta/vec3f(4.09,2.96,3.96))*smoothstep(2.37,4.52,p.y);
+  if(slot>.003){
+    let sourceDir=L;
+    let wash=clamp01(dot(N,sourceDir));
+    let bough=clamp01(.48*ao+.224*openSky+.412*dapple);
+    let under=falloff((p-vec3f(-2.37,5.96,-18.12))/vec3f(1.887,.722,1.228));
+    let rightOpening=falloff((p-vec3f(.458,5.62,-16.619))/vec3f(1.78,1.629,2.743));
+    let slotSun=(.827+.588*shadow)*(.374+.722*bough)*(.47+.53*hemi+.19*sunbreak)*(.669+.53*dapple+.64*rightOpening)*(1.-.76*under);
+    let reflecting=vec3f(.661,.863,.902)*(.01+.049*skyGap)*(.6+.65*ao);
+    let caul=vec3f(.842,.955,.723)*(.121+.784*slotSun);
+    if(mat.kind==0.||colony){
+      let flank=smoothstep(-.661,.397,n0.y);
+      let ridged=clamp01(.717+dot(mn-tn,sourceDir)*.826+.17*mm.x+.184*tn.y);
+      let pore=smoothstep(.015,.316,1.086*golden.g+.41*mt.g+.074*(mm.y-.34));
+      let damp=clamp01(.35*wet+.41*flank+.34*mossWeight+.71*dapple+.29*bough);
+      let coat=smoothstep(.311,.819,.238*damp+.27*pore+.196*flank+.19*mt.g-.128+.237*golden.r+.186*mossWeight+.134*dapple);
+      let emerald=mix(vec3f(.024,.041,.008),vec3f(.101,.117,.022),.143+.618*dapple+.226*wash);
+      let micro=clamp(.171+2.38*golden.g+.97*mLum,.12,1.693)*(.36+.721*ridged)*(.228+.945*pore);
+      let mineral=mix(vec3f(.086,.069,.052),vec3f(.208,.197,.187),clamp01(dot(sampleColor.rgb,vec3f(.7,1.6,.54))));
+      let stone=mineral*(.37+golden.r*1.14+mt.g*.94)*(.23+.648*clamp01(dot(tn,sourceDir))+.316*hemi);
+      let diffuse=mix(stone,emerald*micro,coat);
+      let crackSpec=pow(clamp01(dot(tn,halfV)),24.)*wet*(.164+.836*shadow);
+      let sheen=reflecting*(.071+.371*fresnel+.21*crackSpec)*(1.-.67*coat);
+      lit=mix(lit,lit*.524+diffuse*(.208+.694*wash)*caul+sheen,slot);
+    }else if(leaf){
+      let through=.28+.65*abs(dot(N,sourceDir))+.192*bladeLight;
+      let shine=pow(clamp01(dot(N,halfV)),18.)*(.17+.83*shadow);
+      let tissueTint=vec3f(.572,.84,.406)*base;
+      let sprig=slotSun*through*(.291+.851*rightOpening+.226*bough);
+      lit+=slot*(tissueTint*sprig+.206*reflecting*shine-.061*lit);
+    }else{
+      lit+=base*slot*(.218+.42*wash)*caul;
+    }
+    lit+=vec3f(.011,.014,.011)*slot*(.27+.96*ao+.51*rightOpening)*(.2+.823*slotSun);
   }
   c=mix(c,lit,emergent);
   let density=1.-exp(-f.tune.z*d*d*(1.-.764*grotto*emergent));

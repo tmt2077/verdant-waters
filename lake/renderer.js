@@ -1,5 +1,6 @@
 // Geometry decoding and mip generation are shared with the ravine renderer.
 import * as M from './mat4.js';
+import {createMist} from './mist.js';
 import {makeFields,makeVolume} from './spectrum.js';
 import {read} from './media.js';
 const Z='depth32float', HDR='rgba16float', maxDistance=315;
@@ -101,12 +102,16 @@ export async function openLake(canvas,progress=()=>{}) {
   const sampler=(binding,type='filtering')=>({binding,visibility:F,sampler:{type}});
   const layout=entries=>device.createBindGroupLayout({entries});
   const bind=(layout,resources)=>device.createBindGroup({layout,entries:resources.map((resource,binding)=>({binding,resource})).filter(e=>e.resource)});
-  const common=layout([uniform(0),sampler(1),tex(2,'depth'),tex(3,'depth'),sampler(4,'comparison'),tex(5),tex(6),tex(7),tex(8),tex(9),
-    {binding:10,visibility:F,texture:{sampleType:'float',viewDimension:'3d'}},sampler(11),tex(12,'depth')]);
+  const commonEntries=[uniform(0),sampler(1),tex(2,'depth'),tex(3,'depth'),sampler(4,'comparison'),tex(5),tex(6),tex(7),tex(8),tex(9),
+    {binding:10,visibility:F,texture:{sampleType:'float',viewDimension:'3d'}},sampler(11),tex(12,'depth'),tex(13),uniform(14,F)];
+  const common=layout(commonEntries);
+  // The water pass uses no terrain atlases. Stay inside 16 fragment textures.
+  const wetCommon=layout(commonEntries.filter(e=>e.binding<6||e.binding>9));
   const sunLayout=layout([uniform(0),sampler(1)]);
   const matLayout=layout([tex(0),tex(1),uniform(2)]);
-  const fogLayout=layout([tex(1,'depth')]);
-  const surfaceLayout=layout([tex(0),tex(1,'depth'),tex(2),sampler(3),uniform(4),tex(5),{binding:6,visibility:F,texture:{sampleType:'float',viewDimension:'2d-array'}},uniform(7),{binding:8,visibility:F,texture:{sampleType:'float',viewDimension:'2d-array'}},uniform(9)]);
+  const moisture={binding:10,visibility:F,texture:{sampleType:'float',viewDimension:'3d'}};
+  const fogLayout=layout([tex(1,'depth'),moisture]);
+  const surfaceLayout=layout([tex(0),tex(1,'depth'),tex(2),sampler(3),uniform(4),tex(5),{binding:6,visibility:F,texture:{sampleType:'float',viewDimension:'2d-array'}},uniform(7),{binding:8,visibility:F,texture:{sampleType:'float',viewDimension:'2d-array'}},uniform(9),moisture]);
   const postLayout=layout([tex(0),tex(1,'depth'),sampler(2),tex(3),uniform(4)]);
   const pipeline=(label,layouts,module,vs,fs,buffers,formats,depth,bias=0)=>device.createRenderPipeline({
     label,layout:device.createPipelineLayout({bindGroupLayouts:layouts}),
@@ -123,7 +128,7 @@ export async function openLake(canvas,progress=()=>{}) {
   const shadow=pipeline('Transmitted sunlight',[sunLayout,matLayout],terrain,'place','shade',inputs,[],'write',2);
   const sky=pipeline('High cirrus',[common],terrain,'plane','sky',[],[HDR],'read');
   const evaporate=pipeline('Spring evaporation',[common,fogLayout],water,'plane','fog',[],[HDR]);
-  const compose=pipeline('Air-water interface',[common,surfaceLayout],water,'plane','surface',[],[HDR]);
+  const compose=pipeline('Air-water interface',[wetCommon,surfaceLayout],water,'plane','surface',[],[HDR]);
   const finish=pipeline('Temporal resolve',[common,postLayout],lens,'plane','grade',[],[fmt,HDR]);
   const linear=device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear'});
   const repeat=device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear',addressModeU:'repeat',addressModeV:'repeat',addressModeW:'repeat',maxAnisotropy:4});
@@ -194,20 +199,25 @@ export async function openLake(canvas,progress=()=>{}) {
   const details=parent.waterPlay?.terrain?.area(objects,'lake');
   const rt=(w,h,format=HDR,extra=0)=>device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING|extra});
   const sunFar=shared.shadowMap,nearSide=shared.mobile?1024:2048,sunNear=rt(nearSide,nearSide,Z);
+  const fluid=parent.waterPlay.fluid.lake;
+  const sunPool=await shared.createSunPool(shared,true,spectrum,fluid);
   const grass=materials.SpringMoss,bank=materials.Understory;
   const ubo=n=>device.createBuffer({size:n,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.UNIFORM});
   function viewState(sun=false){
     const buffer=ubo(496);
     const raw=new Float32Array(124);
-    const bg=sun?bind(sunLayout,[{buffer},repeat]):bind(common,[{buffer},repeat,sunFar.createView(),sunNear.createView(),compare,
-      spectrum.createView(),bank.color.createView(),bank.normal.createView(),grass.color.createView(),grass.normal.createView(),cloud.createView(),smoothRepeat,shared.motionMap.createView()]);
+    const items=sun?null:[{buffer},repeat,sunFar.createView(),sunNear.createView(),compare,
+      spectrum.createView(),bank.color.createView(),bank.normal.createView(),grass.color.createView(),grass.normal.createView(),cloud.createView(),smoothRepeat,shared.motionMap.createView(),sunPool.view,sunPool.rect];
+    const bg=sun?bind(sunLayout,[{buffer},repeat]):bind(common,items);
+    const wetScene=sun?null:bind(wetCommon,items.map((r,i)=>i>=6&&i<=9?null:r));
     const instances=device.createBuffer({size:48*maxCount,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
-    return {bg,buffer,raw,instances,placements:new Float32Array(maxCount*12)};
+    return {bg,wetScene,buffer,raw,instances,placements:new Float32Array(maxCount*12)};
   }
   const radiance=viewState(),sunlight=viewState(true),canopy=viewState(true),main=viewState(),reflection=viewState(),submerged=viewState();
   const params={sun:[.47,.74,-.51],power:3.15,exposure:1.03,fog:1,aerial:1,waves:1,water:[.94,1.04,1.14,1],shade:[1,1,1,1],
     quality:2,reflectionGain:1.32,detail:1,mirrorScale:.88,taa:true};
-  const trail=createWake(),fluid=parent.waterPlay.fluid.lake;
+  const trail=createWake();
+  const moistureField=await createMist(device,shared.mobile,cloud,smoothRepeat,linear,fluid);
   const wakeData=new Float32Array(4*18+WAKE_FLOATS),wake=ubo(wakeData.byteLength),temporal=ubo(96);
   let lastCamera,previousTime=-1;
   const offsets=[[0,-.16667],[-.25,.16667],[.25,-.3889],[-.375,-.0556],[.125,.2778],[-.125,-.2778],[.375,.0556],[-.4375,.3889]];
@@ -313,8 +323,8 @@ export async function openLake(canvas,progress=()=>{}) {
     const mw=Math.round(w*params.mirrorScale),mh=Math.round(h*params.mirrorScale);
     buffers={vapor:rt(Math.ceil(w/2),Math.ceil(h/2)),scene:rt(w,h),depth:rt(w,h,Z),mirror:rt(mw,mh),dMirror:rt(mw,mh,Z),result:rt(w,h,HDR,GPUTextureUsage.COPY_SRC),odd:rt(w,h),even:rt(w,h)};
     lastCamera=null;
-    fogBg=bind(fogLayout,[null,buffers.depth.createView()]);
-    wetBg=bind(surfaceLayout,[buffers.scene.createView(),buffers.depth.createView(),buffers.mirror.createView(),linear,{buffer:wake},buffers.vapor.createView(),fluid.surface.createView(),{buffer:fluid.extent},fluid.material.atlas.createView(),{buffer:fluid.material.profiles}]);
+    fogBg=moistureField.views.map(v=>bind(fogLayout,[null,buffers.depth.createView(),null,null,null,null,null,null,null,null,v]));
+    wetBg=moistureField.views.map(v=>bind(surfaceLayout,[buffers.scene.createView(),buffers.depth.createView(),buffers.mirror.createView(),linear,{buffer:wake},buffers.vapor.createView(),fluid.surface.createView(),{buffer:fluid.extent},fluid.material.atlas.createView(),{buffer:fluid.material.profiles},v]));
     postBg=[buffers.odd,buffers.even].map(t=>bind(postLayout,[buffers.result.createView(),buffers.depth.createView(),linear,t.createView(),{buffer:temporal}]));
   }
   function draw(eye,yaw,pitch,time,vfov=lake.camera.vfov,effects={}){
@@ -360,6 +370,7 @@ export async function openLake(canvas,progress=()=>{}) {
     wakeData.set([Math.min(hits.length,16),effects.motion||0,0,0],68);
     wakeData.set(trail.update(time,outing?.impacts||[],outing?.wake),72);
     fluid.step(enc,outing,time,eye,hits);
+    sunPool.update(enc,time,eye,params.sun,solar.vp);
     device.queue.writeBuffer(wake,0,wakeData);
     const {scene,depth,mirror:mir,dMirror,result}=buffers;
     function renderView(state,cam,color,depth,mode){
@@ -379,10 +390,11 @@ export async function openLake(canvas,progress=()=>{}) {
     renderView(reflection,reflect,mir,dMirror,1);
     renderView(main,real,scene,depth,0);
     parent.waterPlay?.trace.lake?.draw(enc,buffers,real,reflect,solar.vp,params,frameId,parent.waterPlay.rt);
+    const vaporIndex=moistureField.update(enc,time,eye[1]>=0&&params.fog>.0001);
     const mist=enc.beginRenderPass({colorAttachments:[target(buffers.vapor)]});
-    mist.setPipeline(evaporate);mist.setBindGroup(0,main.bg);mist.setBindGroup(1,fogBg);mist.draw(3);mist.end();
+    mist.setPipeline(evaporate);mist.setBindGroup(0,main.bg);mist.setBindGroup(1,fogBg[vaporIndex]);mist.draw(3);mist.end();
     const wet=enc.beginRenderPass({colorAttachments:[target(result)]});
-    wet.setPipeline(compose);wet.setBindGroup(0,main.bg);wet.setBindGroup(1,wetBg);wet.draw(3);wet.end();
+    wet.setPipeline(compose);wet.setBindGroup(0,main.wetScene);wet.setBindGroup(1,wetBg[vaporIndex]);wet.draw(3);wet.end();
     parent.waterPlay?.spray?.draw(enc,buffers,outing?.spray,real,reflect,params.sun,solar.vp,time,vfov,params.quality);
     const history=new Float32Array(24);
     history.set((lastCamera||real).vp);
@@ -402,5 +414,5 @@ export async function openLake(canvas,progress=()=>{}) {
   progress(.94);
   const grid={axis:arrays(lake.grid.axis).slice(),y:arrays(lake.grid.y).slice(),capsules:arrays(lake.capsules).slice()};
   return {draw,resize,device,adapter,params,configureSun,errors,grid,anchor:lake.camera,
-    get stats(){return stats},destroy(){details?.dispose();ctx.unconfigure()}};
+    get stats(){return stats},destroy(){moistureField.destroy();details?.dispose();ctx.unconfigure()}};
 }

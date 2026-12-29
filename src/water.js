@@ -351,20 +351,57 @@ fn fineSlope(p:vec2f,du:vec2f,dv:vec2f,t:f32)->vec3f{
   return vec3f((.61*a.rg+.39*b.rg-.5)*.46,.54*a.b+.46*b.b);
 }
 
-// Light is projected along the sun vector. Two moving fields of focused
-// light are advected in opposite directions and fade in the deeper water.
-fn caustics(p: vec3f, t: f32, dist: f32) -> f32 {
-  let sun = view.sunDir.xyz;
-  let q = p.xz - p.y*(sun.xz/sun.y) + vec2f(.056,.13)*p.y;
-  let lod = max(0., log2(max(.001,dist*132./view.flags.z)));
-  let w = textureSampleLevel(waves,waveSampler,q*.147+vec2f(.025,-.014)*t,lod);
-  let k = .376*q+.095*(w.rg-.5);
-  let a = textureSampleLevel(waves,waveSampler,k+vec2f(.031,-.037)*t,lod).a;
-  let b = textureSampleLevel(waves,waveSampler,swirl(k)*1.18-vec2f(.048,.026)*t,lod).a;
-  let radiance = max(0., min(a,b)*2.2 + .24*(a+b) - .71);
-  let tile=causticTile(vec2f(-q.y,q.x)*.375+(w.rg-.5)*.074,t,lod);
-  let caustic=smoothstep(.107,.51,tile)*(.161+.819*tile);
-  return (.51*radiance+.715*caustic)*(.35+1.42*w.b)*exp(min(0.,.46*p.y));
+@group(1) @binding(11) var<uniform> lightRect:vec4f;
+// Underwater distances are measured along the refracted solar ray.
+// Look up the three optical path lengths at one point on the water skin.
+fn transmittedSun()->vec3f{
+  let horizontal=view.sunDir.xz*.75018755;
+  return vec3f(horizontal.x,sqrt(max(.01,1.-dot(horizontal,horizontal))),horizontal.y);
+}
+fn projectedSkin(p:vec3f)->vec2f{
+  let light=transmittedSun();
+  return p.xz-light.xz*(p.y/light.y);
+}
+fn fluxWeight(uv:vec2f)->f32{
+  let gap=min(uv,1.-uv);
+  return smoothstep(.013,.115,min(gap.x,gap.y));
+}
+fn focusedAt(q:vec2f)->vec4f{
+  let uv=(q-lightRect.xy)*lightRect.zw;
+  let v=textureSampleLevel(sheetMass,waveSampler,clamp(uv,vec2f(.012),vec2f(.988)),0.);
+  // Fade out before reaching the edge, even during a grid recenter.
+  return mix(vec4f(1.,1.,1.,.39),v,fluxWeight(uv));
+}
+fn focusing(signal:vec3f,h:f32)->f32{
+  let near=mix(signal.x,signal.y,smoothstep(.57,1.52,h));
+  let power=mix(near,signal.z,smoothstep(1.52,2.77,h));
+  return mix(1.,power,smoothstep(.017,.46,h)*(1.-.58*smoothstep(3.,8.,h)));
+}
+fn powerPeak(v:f32)->f32{
+  let light=max(.0,v-1.074);
+  return light*light/(.185+light*(1.+.166*light));
+}
+fn lantern(uv:vec2f,t:f32)->f32{
+  let a=textureSampleLevel(waves,waveSampler,uv*.063+vec2f(.0017,.0031)*t,1.31);
+  let b=textureSampleLevel(waves,waveSampler,vec2f(.0671*uv.x+.157*uv.y,.157*uv.x-.0671*uv.y)+.046*(a.rg-.5)-vec2f(.0059,.0011)*t,1.6);
+  return smoothstep(.329,.695,.557*a.b+.443*b.b);
+}
+
+fn caustics(p:vec3f,t:f32,dist:f32)->f32{
+  let q=projectedSkin(p);
+  let refracted=focusedAt(q);
+  let h=max(.0,-p.y);
+  let power=focusing(refracted.rgb,h);
+  let peak=powerPeak(power);
+  let m=lantern(q,t);
+  let visible=.352+.648*refracted.a;
+  let depth=exp(-.169*h);
+  // A small portion of the unresolved capillary light comes from
+  // the Flux caustic map. Advect it with the long surface swell.
+  let warp=textureSampleLevel(waves,waveSampler,q*.089+t*vec2f(-.015,.011),1.);
+  let fine=causticTile(vec2f(-q.y,q.x)*.375+(warp.rg-.5)*.107,t,max(.0,log2(max(.001,dist*132./view.flags.z))));
+  let pin=smoothstep(.215,.784,fine)*(.264+.673*m);
+  return depth*(.039+(.23+.822*m)*(.051+.138*power+1.23*peak+.177*pin))*visible;
 }
 
 // Follow parcels of entrained air as they spread from the plunge point.
@@ -479,37 +516,39 @@ fn driftingLeaf(p: vec2f, t: f32, footprint: f32, col: vec3f) -> vec3f {
 
 fn underwater(rgb: vec3f, ray: vec3f, d: f32, t: f32, jitter: f32) -> vec3f {
   let eye=view.eyeTime.xyz;
-  let sun=view.sunDir.xyz;
+  let sun=transmittedSun();
   let depth=max(.0,-eye.y);
-  let forward=pow(max(dot(ray,sun),0.),4.);
-  let trans=exp(-d*vec3f(.431,.266,.258));
-  // Trace light to the moving water surface in the refracted sun direction.
-  // Attenuate each illuminated interval by both paths through the water.
-  let down=airWater*sun.xz;
-  let tilt=down*inverseSqrt(max(.08,1.-dot(down,down)));
-  let rayLength=min(13.,d);
-  let origin=eye.xz-eye.y*tilt;
-  let stride=(ray.xz-ray.y*tilt)*(rayLength/12.);
-  let offset=.32+.36*jitter;
-  let rate=rayLength*(.212-.243*ray.y)/12.;
-  var weight=exp(-.243*depth-offset*rate);
+  let forward=pow(max(dot(ray,sun),0.),3.);
+  let trans=exp(-d*vec3f(.356,.201,.201));
+  let tilt=sun.xz/sun.y;
+  let rayLength=min(14.,d);
+  let origin=projectedSkin(eye);
+  let stepSize=rayLength/24.;
+  let stride=(ray.xz-ray.y*tilt)*stepSize;
+  let offset=.21+.58*jitter;
+  let rate=stepSize*(.185-.211*ray.y);
+  var weight=exp(-.211*depth-offset*rate);
   let decay=exp(-rate);
-  var shafts=.0;
-  for(var j=0; j<12; j++){
-    let q=origin+stride*(f32(j)+offset);
-    let a=textureSampleLevel(waves,waveSampler,q*.207-vec2f(.009,.021)*t,.91);
-    let b=textureSampleLevel(waves,waveSampler,(q+.27*(a.rg-.5))*.133+vec2f(.017,-.008)*t,1.29);
-    let focus=smoothstep(.23,.74,.43*a.b+.57*b.b);
-    let inSun=directSun(vec3f(q.x,.015,q.y));
-    let energy=(.131+.643*focus)+inSun*(.31+.83*focus+.33*a.a);
-    shafts+=weight*energy;
+  var beams=.0;
+  for(var j=0; j<24; j++){
+    let i=f32(j)+offset;
+    let q=origin+stride*i;
+    let h=max(.05,depth-i*stepSize*ray.y);
+    let flux=focusedAt(q);
+    let column=focusing(flux.rgb,.451+h);
+    let focus=powerPeak(column);
+    let veil=lantern(q,t);
+    let sheets=.13+1.43*veil*veil;
+    let secondary=.137+.184*veil;
+    let energy=(secondary+(1.-secondary)*flux.a)*sheets*(.113+.294*column+1.712*focus);
+    beams+=weight*energy;
     weight*=decay;
   }
-  let column=shafts*(rayLength/12.)*(.82+.72*forward);
-  let tint=mix(vec3f(.015,.029,.032),vec3f(.021,.073,.083),
-               clamp(.61+.83*ray.y+.15*forward,0.,1.));
-  let glow=tint*(.759+.278*smoothstep(2.,11.,d))*exp(-.163*depth);
-  let color=mix(glow,rgb,trans)+vec3f(.0022,.0122,.0088)*column;
+  let column=beams*stepSize*(.84+1.78*forward);
+  let tint=mix(vec3f(.008,.034,.038),vec3f(.016,.073,.077),
+               clamp(.57+.74*ray.y+.19*forward,0.,1.));
+  let glow=tint*(.721+.294*smoothstep(2.,11.,d))*exp(-.158*depth);
+  let color=mix(glow,rgb,trans)+vec3f(.0172,.0467,.0378)*column;
   // A soft column of air is carried below the impact. Integrate the part
   // visible along the eye ray, capped by the bed or by the free surface.
   let center = vec3f(plunge.x,-.59,plunge.y);
@@ -693,15 +732,15 @@ fn underside(uv:vec2f,ray:vec3f,p:vec3f,n:vec3f,t:f32,footprint:f32)->vec3f {
 fn submergedBed(raw: vec3f, ground: vec3f, d: f32, ray: vec3f, t: f32, jitter: f32) -> vec3f {
   let bed = removeAirFog(raw,d);
   let incident = exp(.183*min(0.,ground.y));
-  let light = sunPatch(ground+vec3f(0.,.034,0.));
+  let light = focusedAt(projectedSkin(ground)).a;
   let nearLight = smoothstep(-4.,-.28,ground.y);
   let canopy = mistNoise(ground.xz*.18+vec2f(.014,-.032)*t,1.);
   let ambient = smoothstep(.17,.64,canopy)*nearLight*(.344+.61*smoothstep(-1.,2.7,ground.x));
   let caustic = caustics(ground,t,d);
-  let direct = (.976+.24*light+.992*ambient) + (1.36+1.51*light+1.67*ambient)*caustic;
+  let direct = (.867+.36*light+.861*ambient) + (1.93+1.197*light+1.182*ambient)*caustic;
   let pigment = smoothstep(.03,.35,(bed.g-bed.r)/(.024+bed.g));
   let leaf = vec3f(.011,.021,.008)*pigment*(.51+.76*canopy);
-  let lit = (bed*vec3f(1.12,1.135,.816)+leaf)*incident*direct/(1.+1.36*bed.g);
+  let lit = (bed*vec3f(1.12,1.135,.816)+leaf)*incident*direct/(1.+1.91*bed.g);
   return underwater(lit,ray,d,t,jitter);
 }
 
@@ -861,21 +900,22 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
   let shade=motionOcclusion(p);
   let sunlit=(.36*sunPatch(p)+.32*sunPatch(p+shaft)+.32*sunPatch(p-shaft))*(1.-shade);
   let sunlight=caustics(bed,t,bedDist);
+  let bedLightPath=focusedAt(projectedSkin(bed));
   let shafts=mistNoise(p.xz*.073+vec2f(.005*t,.0),1.);
   let indirect=mistNoise(p.xz*.16-vec2f(.003,.009)*t,1.);
   let shore=smoothstep(.19,1.65,mediumLength);
   let light=.368+.597*shafts+.391*indirect+.393*sunlit;
   let tint=mix(vec3f(.044,.061,.015),vec3f(.011,.033,.014),shore)*light;
   let clarity=fluxAbsorb(mode,mediumLength)*vec3f(1.41,2.34,2.46);
-  let absorption=exp(-mediumLength*mix(vec3f(1.53,.81,1.28),clarity,select(.0,.731,mode.sea.x>.1)));
+  let absorption=exp(-.924*mediumLength*mix(vec3f(1.53,.81,1.28),clarity,select(.0,.731,mode.sea.x>.1)));
   let trans=absorption*(1.-.52*edge*smoothstep(.2,1.45,mediumLength));
   let aquatic=smoothstep(.04,.31,(bedColor.g-bedColor.r)/(.03+bedColor.g));
   let pigment=mix(vec3f(.923,.781,.469),vec3f(1.243,1.198,.619),aquatic);
   let amber=bedColor*pigment;
-  let illumination=.79+.33*sunlit+(1.84+1.58*sunlit)*sunlight;
+  let illumination=.746+.364*bedLightPath.a+(2.36+1.48*bedLightPath.a)*sunlight;
   let bedLight=amber*illumination;
   let surplus=max(.0,max(bedLight.r,bedLight.g)-.042);
-  let wetBed=bedLight/(1.+7.7*surplus*smoothstep(.017,.62,mediumLength));
+  let wetBed=bedLight/(1.+5.83*surplus*smoothstep(.017,.62,mediumLength));
   let undergrowth=vec3f(.008,.011,.0047)*smoothstep(.015,.41,mediumLength)*(1.+aquatic*.61);
   let hidden=isKoi(pointSample(ruv).a)||(isKoi(rawSample.a)&&confidence<.99);
   let backdrop=select(mix(tint,wetBed+undergrowth,trans),vec3f(.012,.035,.015)*light,hidden);
@@ -920,7 +960,8 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
   let broadWake=smoothstep(.076,1.19,shoreRun.x+.137*(micro.z-.5));
   let shed=smoothstep(.367,.986,edgeSpan+.103*abs(shoreRun.x))*(1.-smoothstep(1.53,2.537,edgeSpan));
   let thinner=shed*(.288+.443*broadWake)*(1.-.305*foam.w);
-  let density=(1.-lay*(.737-.209*foam.w)+.196*crestSide+.096*strip*airyEdge)*(1.-thinner);
+  let tongue=airyEdge*(1.-smoothstep(.398,.909,abs(shoreRun.x+.09)));
+  let density=(1.-lay*(.647-.212*foam.w)+.196*crestSide+.169*strip*airyEdge+.31*tongue)*(1.-thinner);
   water=mix(water,froth,min(1.,foam.x*density)*(1.-.131*inlets)*smoothstep(.007,.189,mediumLength));
   if(inlets>.001){
     let flow=textureSampleLevel(parcels,waveSampler,flowUV(waveXZ),0.);
@@ -960,6 +1001,13 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
     let cloud=smoothstep(.218,.568,edgeSpan)*(1.-smoothstep(.891,1.255,edgeSpan));
     let emulsion=vec3f(.228,.271,.266)*(.763+.119*sunlit+.248*island);
     water=mix(water,airFog(emulsion,dist),voidFraction*cloud*(.114+.476*island));
+    // The foam raft traveling out of the plunge stays coherent over
+    // a fraction of an overturn before the submerged air vents out.
+    let oxygen=film.g+.794*film.r+.42*film.a;
+    let vent=smoothstep(.23,.748,.43*film.b+.114*wrinkled.x+.239*skin.w+.382*foamSheet.g);
+    let rafts=tongue*smoothstep(.017,.198,mediumLength)*smoothstep(.31,.896,retention+.36*oxygen);
+    let drifting=vec3f(.278,.372,.357)*(.807+.45*sunlit+.294*vent);
+    water=mix(water,airFog(drifting,dist),rafts*(.218+.439*vent));
   }
   if(wake.z>.0001){
     let lod=max(0.,log2(max(.001,footprint*144.)));
@@ -1094,24 +1142,19 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
 `;
 
 
-export function createWater(device, plume, fluid) {
-  const fx=fluid?.material||nullProfiles(device);
-  const waterField=fluid||{
-    surface:device.createTexture({size:[1,1,2],format:'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING}),
-    extent:device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM})
-  };
-  const jet=fluid?.jet||blankWaterfall(device);
-  const wakeState=createWake();
-  const origin=plume?.[0]?.slice(9,12);
-  if(origin?.length!==3||!origin.every(Number.isFinite)||origin[1]<=0)throw Error('瀑布缺少有效的关卡坐标。');
+// Start compiling while the authenticated meshes and textures are still
+// in transit. The tiny origin record is checked against the loaded level.
+const warmPipelines=new WeakMap();
+export function prepareWater(device,origin){
+  const key=origin.map(n=>n.toFixed(7)).join(',');
+  const prev=warmPipelines.get(device);
+  if(prev?.key===key)return prev.ready;
+  const ready=buildWaterPipelines(device,origin);
+  warmPipelines.set(device,{key,ready});
+  return ready;
+}
+async function buildWaterPipelines(device,origin){
   const module = device.createShaderModule({ label:'Falls, spray and pool', code:shader(origin) });
-  const fields = makeFields(device), foam=makeFoam(device);
-  const waveSampler = device.createSampler({
-    addressModeU:'repeat', addressModeV:'repeat',
-    minFilter:'linear', magFilter:'linear', mipmapFilter:'linear', maxAnisotropy:4
-  });
-  const screenSampler = device.createSampler({ minFilter:'linear', magFilter:'linear' });
-  const sunCompare = device.createSampler({ minFilter:'linear', magFilter:'linear', compare:'less-equal' });
   const frag = GPUShaderStage.FRAGMENT, both = frag|GPUShaderStage.VERTEX;
   const shared = device.createBindGroupLayout({entries:[
     { binding:0, visibility:both, buffer:{type:'uniform'} },
@@ -1132,7 +1175,8 @@ export function createWater(device, plume, fluid) {
     { binding:15, visibility:GPUShaderStage.VERTEX, buffer:{type:'read-only-storage'} },
     { binding:16, visibility:GPUShaderStage.VERTEX, texture:{sampleType:'float',viewDimension:'2d-array'} },
     { binding:17, visibility:GPUShaderStage.VERTEX, buffer:{type:'read-only-storage'} },
-    { binding:18, visibility:GPUShaderStage.VERTEX, buffer:{type:'read-only-storage'} }
+    { binding:18, visibility:GPUShaderStage.VERTEX, buffer:{type:'read-only-storage'} },
+    { binding:19, visibility:GPUShaderStage.VERTEX, buffer:{type:'read-only-storage'} }
   ]});
   const images = device.createBindGroupLayout({entries:[
     { binding:0, visibility:frag, sampler:{type:'filtering'} },
@@ -1145,7 +1189,8 @@ export function createWater(device, plume, fluid) {
     { binding:7, visibility:frag, texture:{sampleType:'depth'} },
     { binding:8, visibility:frag, texture:{sampleType:'float',viewDimension:'2d-array'} },
     { binding:9, visibility:frag, buffer:{type:'uniform'} },
-    { binding:10, visibility:frag, texture:{sampleType:'float'} }
+    { binding:10, visibility:frag, texture:{sampleType:'float'} },
+    { binding:11, visibility:frag, buffer:{type:'uniform'} }
   ]});
   const geometry = device.createPipelineLayout({bindGroupLayouts:[shared]});
   const resolve = device.createPipelineLayout({bindGroupLayouts:[shared,images]});
@@ -1164,8 +1209,10 @@ export function createWater(device, plume, fluid) {
     desc.depthStencil=useDepth
       ? {format:'depth32float',depthCompare:'less',depthWriteEnabled:write}
       : {format:'depth24plus',depthCompare:'less-equal',depthWriteEnabled:write};
-    return device.createRenderPipeline(desc);
+    return device.createRenderPipelineAsync(desc);
   }
+  const channel=pipeline('Channel',geometry,true,true,true);
+  const openChannel=pipeline('FreeChannel',resolve,false,true,true,'Channel');
   const core = pipeline('Fall',geometry,true,true,true);
   const thread=pipeline('Filament',geometry,true,true,false,'Fall');
   const openThread=pipeline('SkyFilament',resolve,false,true,false,'Fall');
@@ -1186,6 +1233,30 @@ export function createWater(device, plume, fluid) {
   const upperCrest = pipeline('FreeCrest',resolve,false,true,false,'Crest');
   const surface = pipeline('Screen',resolve,false,false);
   const bubbles = pipeline('Bubbles',resolve,false,true);
+  const entries={channel,openChannel,core,thread,openThread,ribbons,spray,breath,scattered,jetFoam,roll,topFoam,massDepth,topRoll,sheet,sprayVolume,crest,upperRibbons,upperSpray,upperCrest,surface,bubbles};
+  const all=await Promise.all(Object.values(entries));
+  return {shared,images,...Object.fromEntries(Object.keys(entries).map((name,i)=>[name,all[i]]))};
+}
+
+export async function createWater(device, plume, fluid, context) {
+  const fx=fluid?.material||nullProfiles(device);
+  const waterField=fluid||{
+    surface:device.createTexture({size:[1,1,2],format:'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING}),
+    extent:device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM})
+  };
+  const jet=fluid?.jet||blankWaterfall(device);
+  const wakeState=createWake();
+  const origin=plume?.[0]?.slice(9,12);
+  if(origin?.length!==3||!origin.every(Number.isFinite)||origin[1]<=0)throw Error('瀑布缺少有效的关卡坐标。');
+  const {shared,images,channel,openChannel,core,thread,openThread,ribbons,spray,breath,scattered,jetFoam,roll,topFoam,massDepth,topRoll,sheet,sprayVolume,crest,upperRibbons,upperSpray,upperCrest,surface,bubbles}=await prepareWater(device,origin);
+  const fields = makeFields(device), foam=makeFoam(device);
+  const sunPool=await context.createSunPool(context,false,fields,waterField);
+  const waveSampler = device.createSampler({
+    addressModeU:'repeat', addressModeV:'repeat',
+    minFilter:'linear', magFilter:'linear', mipmapFilter:'linear', maxAnisotropy:4
+  });
+  const screenSampler = device.createSampler({ minFilter:'linear', magFilter:'linear' });
+  const sunCompare = device.createSampler({ minFilter:'linear', magFilter:'linear', compare:'less-equal' });
   const fieldView = fields.createView();
   const views = [0,1].map(mirror => {
     const data = new Float32Array(96+WAKE_FLOATS+16);
@@ -1213,13 +1284,19 @@ export function createWater(device, plume, fluid) {
       {binding:15,resource:{buffer:jet.events}},
       {binding:16,resource:jet.column.createView()},
       {binding:17,resource:{buffer:jet.packets}},
-      {binding:18,resource:{buffer:jet.rise}}
+      {binding:18,resource:{buffer:jet.rise}},
+      {binding:19,resource:{buffer:jet.inlet?.field||jet.rise}}
     ];
     return {data,buffer,group:device.createBindGroup({layout:shared,entries}),entries};
   });
-  let sourceGroup = null,intersectionGroup = null;
+  let sourceGroup = null,intersectionGroup = null,screenGroup = null;
   let haveShadows = false, haveMotion=false;
   function translucent(pass, above) {
+    if(jet.inlet){
+      pass.setPipeline(above?openChannel:channel);
+      pass.setIndexBuffer(jet.inlet.mesh.buffer,'uint16');
+      pass.drawIndexed(jet.inlet.mesh.count);
+    }
     pass.setPipeline(above ? upperRibbons : ribbons);
     pass.draw(6*48*80,above?4:3,0,above?0:1);
     pass.draw(6*3*80,15,0,4);
@@ -1229,7 +1306,7 @@ export function createWater(device, plume, fluid) {
       pass.setPipeline(above?topRoll:roll);
       pass.setIndexBuffer(jet.mesh.buffer,'uint16');
       pass.drawIndexed(jet.mesh.count);
-      if(above&&jet.amount>0&&views[0].data[55]>.014){
+      if(above&&jet.bottom>0&&views[0].data[55]>.014){
         pass.setPipeline(sheet);pass.draw(6);
       }
       pass.setPipeline(above?upperCrest:crest);
@@ -1260,6 +1337,10 @@ export function createWater(device, plume, fluid) {
       // depth data. Share a binding so the fragment stage fits 16 images.
       intersectionGroup=device.createBindGroup({layout:shared,entries:views[0].entries.map(e=>
          e.binding===8?{binding:8,resource:foamHit.createView()}:e)});
+      // Only the sheet pass reads the volumetric mass map. Its slot carries
+      // the water-space irradiance atlas while resolving the pool surface.
+      screenGroup=device.createBindGroup({layout:shared,entries:views[0].entries.map(e=>
+        e.binding===8?{binding:8,resource:foamHit.createView()}:e.binding===9?{binding:9,resource:sunPool.view}:e)});
       sourceGroup = device.createBindGroup({layout:images,entries:[
         {binding:0,resource:screenSampler},
         {binding:1,resource:scene.createView()},
@@ -1271,10 +1352,12 @@ export function createWater(device, plume, fluid) {
         {binding:7,resource:(motionMap || depth).createView()},
         {binding:8,resource:waterField.surface.createView()},
         {binding:9,resource:{buffer:waterField.extent}},
-        {binding:10,resource:(waterField.margin||waterField.surface).createView()}
+        {binding:10,resource:(waterField.margin||waterField.surface).createView()},
+        {binding:11,resource:sunPool.rect}
       ]});
     },
-    update({vp,invVP,eye,mirrorVP,mirrorEye,time,sunVP,sun,reflectionGain=1.32,hits=[],wake=null,movingVP=null}) {
+    update({enc,vp,invVP,eye,mirrorVP,mirrorEye,time,sunVP,sun,reflectionGain=1.32,hits=[],wake=null,movingVP=null}) {
+      sunPool.update(enc,time,eye,sun,sunVP);
       views[0].data.set(wakeState.update(time,hits,wake),96);
       const gain=Number.isFinite(reflectionGain)?Math.min(1.85,Math.max(1,reflectionGain)):1.32;
       invert(views[0].data.subarray(76,92),mirrorVP);
@@ -1307,7 +1390,7 @@ export function createWater(device, plume, fluid) {
       translucent(pass,false);
     },
     capture(enc,{foamDepth,foamHit}){
-      if(!jet.ready||!jet.amount||views[0].data[55]<=.014)return false;
+      if(!jet.ready||!jet.bottom||views[0].data[55]<=.014)return false;
       const pass=enc.beginRenderPass({label:'First plunge surface',colorAttachments:[{
         view:foamHit.createView(),clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}],
         depthStencilAttachment:{view:foamDepth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}});
@@ -1320,12 +1403,12 @@ export function createWater(device, plume, fluid) {
     },
     composite(pass) {
       pass.setPipeline(surface);
-      pass.setBindGroup(0,intersectionGroup);
+      pass.setBindGroup(0,screenGroup);
       pass.setBindGroup(1,sourceGroup);
       pass.draw(3);
       pass.setBindGroup(0,views[0].group);
       if (views[0].data[55] >= 0) translucent(pass,true);
-      if(jet.ready&&jet.amount&&views[0].data[55]>.014){
+      if(jet.ready&&jet.bottom&&views[0].data[55]>.014){
         pass.setPipeline(sprayVolume);
         pass.setBindGroup(0,intersectionGroup);
         pass.draw(6);

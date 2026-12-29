@@ -72,6 +72,12 @@ fn bend(p:vec3f,eye:vec3f)->vec3f{
       a+=vec3f(breeze*h*h+w,.64*w,.69*breeze*h*h+w);
     }
     p+=m*a;
+    // Leaders on the windward shoulder lean out of the stand. All needle,
+    // bark and stem sections of one conifer follow the same growth arc.
+    let ridge=spot((origin.xz-vec2f(-10.82,-48.06))/vec2f(2.13,2.466));
+    let leader=smoothstep(11.19,15.63,p.y);
+    p+=vec3f(-.462,.291,-.032)*ridge*leader;
+
   }
   if(mat.y>0.&&f.screen.z<1.5&&!wetHerb&&!shoreHerb&&!conifer){
     let w=t*.82+p.z*1.28+p.x*.77;
@@ -137,18 +143,14 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,bump:vec2f)->vec3f{
   return normalize(n+(bump.x*u-bump.y*v)*s);
 }
 fn caustic(p:vec3f,depth:f32)->f32{
-  let t=f.eye.w;
-  let a=p.xz+depth*.83*f.sun.xz;
-  let warp=textureSampleLevel(waves,tiled,a*.146+vec2f(t*.013,-t*.008),0.).rg-.5;
-  let bright=textureSampleLevel(waves,tiled,a*.271+warp*.054+vec2f(t*.0083,t*.0055),0.).a;
-  let other=textureSampleLevel(waves,tiled,a.yx*.334-warp*.031-vec2f(.019*t,.009*t),0.).a;
-  let wave=.63*bright+.37*other;
-  // Bright caustic folds lie on the streamlines of the surface spectrum.
-  let focus=pow(max(.01,wave),1.97);
-  let lightMesh=textureSampleLevel(waves,tiled,a*.651+warp*.154-vec2f(t*.028,t*.016),0.).a;
-  let finer=max(.0,lightMesh-.097)*(.49+bright);
-  let murk=smoothstep(.34,3.41,depth);
-  return .622+2.27*focus+(.64-.241*murk)*finer;
+  let q=projectedSkin(p);
+  let light=focusedAt(q);
+  let field=focusing(light.rgb,depth);
+  let h=lantern(q,f.eye.w);
+  let rolloff=max(.16,1.-smoothstep(9.,24.,length(f.eye.xyz-p)));
+  let flare=powerPeak(field)*(.64+.53*h);
+  let glow=.698+.218*h;
+  return max(.177,glow+rolloff*(.38*(field-1.)+.942*flare));
 }
 fn atmospheric(p:vec3f,d:f32,V:vec3f)->vec3f{
   let h=sat((p.y+1.)*.044);
@@ -157,6 +159,110 @@ fn atmospheric(p:vec3f,d:f32,V:vec3f)->vec3f{
   let high=vec3f(.091,.192,.311)*(1.193-sunSide*.759)+halo*vec3f(.057,.081,.091);
   let low=vec3f(.049,.101,.156)*(.631+.689*sunSide);
   return mix(low,high,smoothstep(0.,1.,h)*.68+smoothstep(82.,164.,d)*.32);
+}
+// A staggered triangular lattice in world coordinates. Neighbouring
+// fragments share the two contributing source patches across each edge.
+struct BedPatch {
+  a:vec4f, b:vec4f, c:vec4f, weights:vec3f,
+}
+fn bedSite(cell:vec2f)->vec4f{
+  let id=bitcast<vec2u>(vec2i(cell));
+  var h=id.x*0x8da6b343u+id.y*0xd8163841u+0x6d2b79f5u;
+  h^=h>>16u; h*=0x7feb352du; h^=h>>15u; h*=0x846ca68bu; h^=h>>16u;
+  let shift=vec2f(vec2u(h&511u,(h>>9u)&511u))/512.;
+  let r=vec2f(vec2u((h>>18u)&127u,h>>25u))-63.5;
+  return vec4f(shift,r*inverseSqrt(dot(r,r)));
+}
+fn bedLattice(position:vec2f)->BedPatch{
+  let uv=vec2f(position.x-.57735027*position.y,1.15470054*position.y);
+  let grid=floor(uv);
+  let fxy=uv-grid;
+  let upper=fxy.x+fxy.y>1.;
+  let at=grid+select(vec2f(0.),vec2f(1.),upper);
+  let step=select(1.,-1.,upper);
+  let a=bedSite(at);
+  let b=bedSite(at+vec2f(step,0.));
+  let c=bedSite(at+vec2f(0.,step));
+  let w=vec3f(abs(1.-fxy.x-fxy.y),select(fxy,1.-fxy,upper));
+  let ease=w*w*(.43+w);
+  return BedPatch(a,b,c,ease/dot(ease,vec3f(1.)));
+}
+fn bedSpin(axis:vec2f,v:vec2f)->vec2f{
+  return vec2f(axis.x*v.x-axis.y*v.y,axis.x*v.y+axis.y*v.x);
+}
+fn bedTap(q:vec3f,site:vec4f)->vec4f{
+  let rotated=bedSpin(site.zw,q.xz);
+  let uvw=vec3f(rotated.x,q.y,rotated.y)+vec3f(site.xy,site.z*.73);
+  return volume(uvw);
+}
+fn bedMineral(q:vec3f,t:BedPatch)->vec4f{
+  let u=bedTap(q,t.a);
+  let v=bedTap(q,t.b);
+  let w=bedTap(q,t.c);
+  let weighted=u*t.weights.x+v*t.weights.y+w*t.weights.z;
+  return clamp(.5+(weighted-.5)*inverseSqrt(dot(t.weights,t.weights)),vec4f(0.),vec4f(1.));
+}
+// The source scans use DirectX tangent-space Y. mapped() converts the
+// sign later, so undoing the UV rotation uses the same matrix here.
+struct BedSample {
+  albedo:vec3f, tangent:vec2f,
+}
+fn gravelSample(tex:texture_2d<f32>,bump:texture_2d<f32>,base:vec2f,uv:vec2f,dx:vec2f,dy:vec2f,site:vec4f)->BedSample{
+  let axis=site.zw;
+  let st=bedSpin(axis,uv)+site.xy;
+  let gx=bedSpin(axis,dx);
+  let gy=bedSpin(axis,dy);
+  let color=textureSampleGrad(tex,tiled,st,gx*.738,gy*.738).rgb;
+  let normal=(textureSampleGrad(bump,tiled,st,gx,gy).rg-base)*2.;
+  return BedSample(color,bedSpin(axis,normal));
+}
+fn bedMaterial(tex:texture_2d<f32>,normal:texture_2d<f32>,uv:vec2f,patches:BedPatch,neutral:vec2f,mean:vec3f)->BedSample{
+  let dx=dpdx(uv);
+  let dy=dpdy(uv);
+  let u=gravelSample(tex,normal,neutral,uv,dx,dy,patches.a);
+  let v=gravelSample(tex,normal,neutral,uv,dx,dy,patches.b);
+  let w=gravelSample(tex,normal,neutral,uv,dx,dy,patches.c);
+  let wt=patches.weights;
+  let rms=inverseSqrt(dot(wt,wt));
+  let linear=u.albedo*wt.x+v.albedo*wt.y+w.albedo*wt.z;
+  let relief=u.tangent*wt.x+v.tangent*wt.y+w.tangent*wt.z;
+  return BedSample(max(vec3f(.0),mean+(linear-mean)*mix(1.,rms,.879)),relief*rms);
+}
+// A low cap above an eroded lump of gravel. The ray starts at the
+// heightfield and travels towards the observer. In local radius units
+// the ellipsoid has the equation x'Mx + z*z = 1. Projecting that ray
+// to the closest point gives both its silhouette and the contact edge.
+fn shingle(q:vec2f,origin:vec2f,view:vec2f)->vec4f{
+  let site=bedSite(origin);
+  let a=site.zw;
+  let r=fract(site.x*21.954+site.y*11.942);
+  let h=fract(r*14.131+site.w*.83);
+  let radius=.123+.267*r*r;
+  let delta=(q-origin-(site.xy-.5)*.824)/radius;
+  let k=.098+1.834*h;
+  let axis=dot(delta,a);
+  let grad=delta+k*axis*a;
+  let ray=view*(.211+.189*r);
+  let step=ray+k*dot(ray,a)*a;
+  let buried=.137+.191*h;
+  let b=dot(grad,ray)+buried;
+  let inv=1./(1.+dot(step,ray));
+  let a0=dot(grad,delta)+buried*buried;
+  let t=a0-min(0.,b)*b*inv;
+  let hit=max(0.,sqrt(max(.0,((1.-a0)+b*b*inv)*inv))-b*inv);
+  let normal=(grad+step*hit)/(.481+hit);
+  let cut=smoothstep(.473,1.217,.61*axis-.657*dot(delta,vec2f(-a.y,a.x)));
+  return vec4f(normal,t+cut*.381,h);
+}
+fn gravelCrown(q:vec2f,view:vec2f)->vec4f{
+  let a=floor(q);
+  let i=shingle(q,a,view);
+  let j=shingle(q,a+vec2f(1.,0.),view);
+  let k=shingle(q,a+vec2f(0.,1.),view);
+  let l=shingle(q,a+vec2f(1.),view);
+  let x=select(i,j,j.z<i.z);
+  let y=select(k,l,l.z<k.z);
+  return select(x,y,y.z<x.z);
 }
 fn lightGround(v:VOut)->vec4f{
   let p=v.pos;let uv=v.uv;let kind=select(mat.x,7.,mat.x==31.);
@@ -196,24 +302,47 @@ fn lightGround(v:VOut)->vec4f{
     st=vec2f(uv.x*2.,uv.y*.629)+vec2f(.376,.307);
   }
   let gu=dpdx(st);let gv=dpdy(st);
-  var diffuse=textureSampleBias(albedo,tiled,st,-.44);
-  if(kind==5.||needleSource(kind)||kind==29.){
-    let area=abs(gu.x*gv.y-gu.y*gv.x);
-    let major=max(dot(gu,gu),dot(gv,gv));
-    let anisotropy=clamp(sqrt(area/max(major,1e-9))*.71,.083,.613);
-    diffuse=textureSampleGrad(albedo,tiled,st,gu*anisotropy,gv*anisotropy);
-  }
-  var bump=textureSample(normalTex,tiled,st).rg*2.-1.;
-  if(mat.w>1.5){
-    let u=lum(textureSampleBias(albedo,tiled,st+vec2f(.0024,0.),-.4).rgb);
-    let w=lum(textureSampleBias(albedo,tiled,st+vec2f(0.,.0024),-.4).rgb);
-    bump=clamp((vec2f(u,w)-lum(diffuse.rgb))*4.83,vec2f(-.41),vec2f(.41));
-  }
   let surf=(p.xz+vec2f(.621,.491)*p.y)*.916;
-  let lichen=textureSampleBias(moss,tiled,surf,-.47).rgb;
-  let detail=textureSample(mossN,tiled,surf).rg*2.-1.;
-  let debris=textureSample(shale,tiled,surf*.67).rgb;
-  let gravel=textureSample(shaleN,tiled,surf*.72).rg*2.-1.;
+  var diffuse:vec4f;
+  var bump:vec2f;
+  var lichen:vec3f;
+  var detail:vec2f;
+  var debris:vec3f;
+  var gravel:vec2f;
+  if(kind==4.){
+    // The main source is a photographed atlas of individual stones.
+    // Keep aspect ratios metric while introducing variation in the deposits.
+    let splay=volume(p*vec3f(.138,.194,.161)).rgb-.5;
+    let uvBed=(p.xz+vec2f(.17,-.124)*p.y+.051*splay.rg)*1.918;
+    let clouding=bedLattice(uvBed*1.537);
+    let bed=bedMaterial(albedo,normalTex,uvBed,clouding,vec2f(.5019,.5019),vec3f(.0962,.070,.0439));
+    let filmUV=surf+splay.gr*.28;
+    let rubbleUV=surf*.688+splay.rb*.279;
+    diffuse=vec4f(bed.albedo,1.);
+    bump=bed.tangent;
+    lichen=textureSampleBias(moss,tiled,filmUV,-.47).rgb;
+    detail=textureSample(mossN,tiled,filmUV).rg*2.-1.;
+    debris=textureSample(shale,tiled,rubbleUV).rgb;
+    gravel=textureSample(shaleN,tiled,rubbleUV).rg*2.-vec2f(.8794,1.0392);
+  }else{
+    diffuse=textureSampleBias(albedo,tiled,st,-.44);
+    if(kind==5.||needleSource(kind)||kind==29.){
+      let area=abs(gu.x*gv.y-gu.y*gv.x);
+      let major=max(dot(gu,gu),dot(gv,gv));
+      let anisotropy=clamp(sqrt(area/max(major,1e-9))*.71,.083,.613);
+      diffuse=textureSampleGrad(albedo,tiled,st,gu*anisotropy,gv*anisotropy);
+    }
+    bump=textureSample(normalTex,tiled,st).rg*2.-1.;
+    if(mat.w>1.5){
+      let u=lum(textureSampleBias(albedo,tiled,st+vec2f(.0024,0.),-.4).rgb);
+      let w=lum(textureSampleBias(albedo,tiled,st+vec2f(0.,.0024),-.4).rgb);
+      bump=clamp((vec2f(u,w)-lum(diffuse.rgb))*4.83,vec2f(-.41),vec2f(.41));
+    }
+    lichen=textureSampleBias(moss,tiled,surf,-.47).rgb;
+    detail=textureSample(mossN,tiled,surf).rg*2.-1.;
+    debris=textureSample(shale,tiled,surf*.67).rgb;
+    gravel=textureSample(shaleN,tiled,surf*.72).rg*2.-1.;
+  }
   let relief=mapped(n0,p,st,.81*bump);
   let micro=mapped(n0,p,surf,detail*.56+gravel*.31);
   let nearTree=kind==6.||kind==11.;
@@ -246,18 +375,27 @@ fn lightGround(v:VOut)->vec4f{
   var gloss=.13;
   var rough=.71;
   if(kind==4.){
-    let m=clamp(.124+ld*2.61+fd*.43,0.,.72);
+    let m=clamp(.11+ld*2.981+fd*.376,.017,.873);
     let lime=vec3f(.91,.84,.71)*m*(.52+max(0.,lichen.g)*1.51+fd*1.27);
     let grit=smoothstep(.28,.72,noise(p.xz*.23)+.45*fd);
     let sediment=volume(p*vec3f(.311,.529,.261));
     let seams=smoothstep(.32,.669,.52*sediment.g+.29*sediment.x+.19*grit);
     let oyster=mix(vec3f(.847,.857,.839),vec3f(1.313,1.144,1.08),seams);
     let seam=smoothstep(.31,.698,.43*fd+.47*grit+.32*sediment.g);
-    let grain=volume(p*vec3f(3.3,2.,4.7));
+    // Oblique slices through the shared 3D noise field do not wrap at
+    // the same world-space period. The low sediment field bends the strata
+    // continuously across the waterline, including the steep east shelf.
+    let coarseAxes=mat3x3f(vec3f(.47932,.49567,.72427),vec3f(.18440,.74994,-.63528),vec3f(-.85805,.43805,.26806));
+    let crystalAxes=mat3x3f(vec3f(.39582,-.91343,-.09472),vec3f(.62917,.19461,.75251),vec3f(-.66893,-.35746,.65173));
+    let fold=volume(p*vec3f(.138,.194,.161)).rgb-.5;
+    let sedimentP=p+vec3f(.18,.143,.199)*fold;
+    let grain=volume(coarseAxes*(sedimentP*vec3f(3.3,2.,4.7)));
     let travertine=clamp(.61+.44*grain.g+.36*grain.b+.057*sediment.r,.68,1.43);
     // Rounded quartz grains scattered between the larger limestone slabs.
-    let fleck=volume(p*vec3f(11.3,5.51,13.71)).rg;
-    let gritLight=clamp(1.+1.661*(fleck.x-.5)+.984*(fleck.y-.5),.29,2.211);
+    let gritP=p+fold.gbr*vec3f(.096,.138,.164)+(sediment.rgb-.5)*.031;
+    let sand=bedLattice((gritP.zx+vec2f(-.51,.267)*p.y)*9.317);
+    let fleck=bedMineral(crystalAxes*(gritP*vec3f(11.3,5.51,13.71)),sand).rg;
+    let gritLight=clamp(1.+1.067*(fleck.x-.5)+.819*(fleck.y-.5),.24,2.17);
     let pale=lime*(.597+.69*grit)*oyster*(.819+.453*seam)*travertine*mix(1.,gritLight,1.-smoothstep(6.71,12.13,distance(f.eye.xyz,p)));
     let floorNoise=volume(p*.083).rg;
     let green=smoothstep(.26,.67,.31*n0.y+.58*floorNoise.x+.21*floorNoise.y);
@@ -268,7 +406,7 @@ fn lightGround(v:VOut)->vec4f{
     // A steep wall reveals limestone laminae and algae rather than an
     // elongated top projection. Weight the two vertical planes by slope.
     let wall=smoothstep(.211,.667,1.-n0.y+.117*sediment.r);
-    let surface=volume(p*vec3f(1.913,2.819,2.243));
+    let surface=volume(crystalAxes*(sedimentP*vec3f(1.913,2.819,2.243)));
     let mineralBands=volume(p*vec3f(.317,1.68,.39)+surface.b*.037);
     let film=smoothstep(.36,.691,.462*mineralBands.g+.41*surface.y+.141*surface.b);
     let calcite=vec3f(.431,.394,.313)*(.226+fd*.97+.39*surface.x);
@@ -280,7 +418,7 @@ fn lightGround(v:VOut)->vec4f{
     let stone=mix(rock,mossy,smoothstep(.289,.76,.39*surface.b+.48*mineralBands.g+.21*grit));
     let strata=sin((p.y+.077*mineralBands.r+.036*grain.r)*32.);
     let weathered=stone*(.61+.39*surface.y+.136*strata);
-    let chip=volume(p*vec3f(2.971,4.19,3.426));
+    let chip=volume(coarseAxes*(gritP.zyx*vec3f(2.971,4.19,3.426)));
     let mossPatch=smoothstep(.27,.67,.39*mineralBands.g+.331*surface.r+.28*chip.a);
     let detritus=vec3f(.71,.48,.313)*(.31+.92*surface.x);
     let floorTint=mix(detritus,vec3f(.861,.967,.754),mossPatch);
@@ -291,20 +429,69 @@ fn lightGround(v:VOut)->vec4f{
     // at a low viewing angle, without allowing a rock to project on water.
     let delta=.217*(floorNoise-.5)+.029*(mineralBands.xz-.5);
     let tracks=p.xz+vec2f(.616,.714)*p.y+delta;
-    let mossBank=textureSampleBias(moss,tiled,tracks*.404,-.62).rgb;
-    let bankN=textureSampleBias(mossN,tiled,tracks*.404,-.39).rg*2.-1.;
-    let bankFace=textureSampleBias(shale,tiled,tracks*.771+.239,-.53).rgb;
-    let bankFleck=textureSampleBias(shaleN,tiled,tracks*.771+.239,-.41).rg*2.-1.;
-    let flower=smoothstep(.37,.71,.21*surface.x+.39*mineralBands.x+.29*chip.g+.14*n0.y);
-    let sedimentMix=vec3f(.913,.719,.44)*(.14+1.31*lum(bankFace));
-    let lobeMix=mossBank*vec3f(.271,.357,.101);
-    let undisturbed=mix(sedimentMix,lobeMix,flower);
-    let floorLayer=mix(upper,undisturbed,.58)*(.819+.67*(fleck.g-.257));
+    let gradU=dpdx(tracks);let gradV=dpdy(tracks);
+    let dx=dpdx(p);let dy=dpdy(p);
+    let high=smoothstep(-.251,.39,p.y);
     let fernZone=(1.-smoothstep(6.,31.,d))*smoothstep(-.146,.41,p.y);
-    let exposedNormal=mapped(n0,p,tracks,.27*bankFleck+.713*bankN);
-    color=mix(elevation,mix(upper,floorLayer,.74*fernZone),smoothstep(-.251,.39,p.y));
-    N=normalize(mix(mix(relief,micro,.57),exposedNormal,.81*fernZone)+(surface.rgb-.5)*wall*.517);
-    rough=.62;
+    color=mix(elevation,upper,high);
+    N=mix(relief,micro,.237);
+    if(fernZone>0.){
+      let up=tracks*.404;
+      let low=tracks*.771+.239;
+      let grass=textureSampleGrad(moss,tiled,up,gradU*.263,gradV*.263).rgb;
+      let grassN=textureSampleGrad(mossN,tiled,up,gradU*.31,gradV*.31).rg*2.-1.;
+      let gritC=textureSampleGrad(shale,tiled,low,gradU*.536,gradV*.536).rgb;
+      let gritN=textureSampleGrad(shaleN,tiled,low,gradU*.581,gradV*.581).rg*2.-vec2f(.8794,1.0392);
+      let flower=smoothstep(.37,.71,.21*surface.x+.39*mineralBands.x+.29*chip.g+.14*n0.y);
+      let sedimentMix=vec3f(.913,.719,.44)*(.14+1.31*lum(gritC));
+      let lobeMix=grass*vec3f(.271,.357,.101);
+      let floorLayer=mix(upper,mix(sedimentMix,lobeMix,flower),.58)*(.819+.67*(fleck.g-.257));
+      color=mix(elevation,mix(upper,floorLayer,.74*fernZone),high);
+      let axis=cross(dy,n0);let tangent=cross(n0,dx);
+      let tu=axis*gradU.x+tangent*gradV.x;
+      let tv=axis*gradU.y+tangent*gradV.y;
+      let lengthScale=inverseSqrt(max(1e-13,max(dot(tu,tu),dot(tv,tv))));
+      let b=.27*gritN+.713*grassN;
+      N=mix(N,normalize(n0+(tu*b.x-tv*b.y)*lengthScale),.81*fernZone);
+    }
+    N=normalize(N+(surface.rgb-.5)*wall*.517);
+    // These scans carry colour and a two-channel normal only. Estimate
+    // cavity and roughness from those same rotated material samples.
+    let pore=smoothstep(.029,.096,.76*ld+.24*fd);
+    let microSlope=dot(bump,bump)+dot(gravel,gravel);
+    let occlusion=.848+.244*pore;
+    color*=occlusion;
+    rough=clamp(.717-.142*pore+.223*microSlope,.466,.869);
+    // Submerged gravel settles on the shallow shelves. Subpixel pieces
+    // disappear progressively where water and perspective compress them.
+    let coverage=smoothstep(.013,.193,-p.y)*(1.-wall)*(1.-smoothstep(.012,.033,footprintM));
+    if(coverage>.002){
+      let terrainTilt=vec2f(.073,-.062)*p.y;
+      let point=p.xz+terrainTilt+.211*fold.xz+.083*(sediment.gb-.5)+.013*(surface.rg-.5);
+      let viewing=V.xz-n0.xz*dot(n0,V);
+      let slope=viewing*inverseSqrt(.39+.749*V.y*V.y);
+      let stone=gravelCrown(point*19.21,slope);
+      let swarm=smoothstep(.357,.693,.38*sediment.g+.32*mineralBands.r+.174*surface.b+.129*surface.x);
+      let irregular=(grain.g-.5)*.341+(fleck.x-.5)*.213+(fleck.y-.5)*.163;
+      let t=stone.z+irregular;
+      let width=clamp(footprintM*33.1,.052,.641);
+      let zone=coverage*smoothstep(.281,.719,swarm+.396*stone.w);
+      let embedded=zone*(1.-smoothstep(.84-width,.84+width,t));
+      let rim=1.-smoothstep(.786,1.556,t);
+      let lee=1.-smoothstep(-.11,1.03,dot(stone.xy,L.xz));
+      let lip=zone*rim*(1.-.742*embedded)*(.498+.81*lee);
+      let hue=fract(stone.w*11.18);
+      let scaleColor=fract(.786*stone.w+9.173*hue);
+      let shingleColor=mix(vec3f(.058,.045,.029),vec3f(.637,.605,.491),scaleColor*hue+.164*stone.w);
+      let chips=clamp(.978+.727*(grain.g-.5)+.592*(fleck.x-.5)+.861*(fleck.y-.5),.41,1.594);
+      let tint=shingleColor*chips*(.67+.47*stone.w+1.34*fd);
+      color=mix(color,tint,embedded*.897);
+      color*=1.-lip*.618;
+      let edgeN=vec3f(stone.x+.38*(grain.y-.5),0.,stone.y+.33*(fleck.x-.5));
+      N=normalize(N+edgeN*embedded*(.491+.371*stone.w));
+      rough=mix(rough,.537-.126*hue,embedded);
+      gloss=mix(gloss,.31+.13*stone.w,embedded);
+    }
   }else if(kind==22.||kind==28.){
     // Native high-resolution tree atlas or a peeling Scots pine cylinder.
     let pores=volume(p*vec3f(1.141,.687,1.264));
@@ -752,7 +939,7 @@ fn lightGround(v:VOut)->vec4f{
       c+=frost*(.944+.91*edge)+vec3f(.182,.154,.106)*(.36+.78*sun)*underside;
       c=mix(c,vec3f(lum(c)),.109);
       let silverTip=spot((p.xz-vec2f(.796,.12))/vec2f(.874,.672))*bell((p.y-.382)*1.78);
-      c+=silverTip*vec3f(1.184,.846,.547)*(.062+.938*sun)*(.29+.387*strength+.683*edge)*(.49+.76*hemi);
+      c+=silverTip*vec3f(1.29,1.028,.644)*(.107+.893*sun)*(.29+.387*strength+.683*edge)*(.49+.76*hemi);
       let tissueShade=.694+.414*smoothstep(.436,.871,strength*.62+.37*sun);
       c*=vec3f(.843,.811,.762)*tissueShade;
     }else{
@@ -795,7 +982,9 @@ fn lightGround(v:VOut)->vec4f{
     c=mix(c,c*throughTint,turned*.437);
     c*=1.-turned*(.18*vascular+.151);
     if(f.screen.z==1.){
-      c=c*vec3f(1.39,2.094,2.289)+color*vec3f(.573,.869,.951)+vec3f(.166,.196,.289);
+      let frond=smoothstep(.36,1.08,p.y);
+      c=c*vec3f(1.433,2.161,2.323)+color*vec3f(.574,.872,.923)+vec3f(.166,.197,.261);
+      c*=.769+.663*frond;
     }
   }
   if(kind==9.){
@@ -809,7 +998,7 @@ fn lightGround(v:VOut)->vec4f{
     let spores=smoothstep(.273,.733,.37*wetTip.a+.412*wetTip.y+.361*strength);
     let tuft=smoothstep(.116,.249,p.y)*sat(.211+.82*N.y);
     let radiance=tuft*spores*(.36+.684*pow(1.-nv,1.27))*transmit;
-    c+=vec3f(1.58,1.74,.512)*radiance*(.146+3.31*sun)*mix(1.,.369+.61*strength,1.-smoothstep(.43,1.83,d));
+    c+=vec3f(1.923,2.21,.641)*radiance*(.146+3.31*sun)*mix(1.,.369+.61*strength,1.-smoothstep(.43,1.83,d));
     let dew=bell((wetTip.g+.31*wetTip.y-.749)*19.);
     c+=vec3f(2.746,2.947,1.82)*radiance*dew*sun;
     let bead=smoothstep(.593,.799,.451*wetTip.b+.42*wetTip.a+.173*wetTip.g);
@@ -817,6 +1006,20 @@ fn lightGround(v:VOut)->vec4f{
     let dried=smoothstep(.39,.81,wetTip.b*.51+wetTip.r*.49);
     let sporophyte=pow(1.-nv,1.814)*smoothstep(.073,.196,p.y)*sun*hemi;
     c+=vec3f(1.31,1.242,.941)*sporophyte*(.211+.789*dried);
+  }
+  if(kind==8.||kind==9.){
+    // Light grazing the wet moss catches the edges of the broken fibres.
+    // Reflected skylight grazes the hanging tips from below the branch.
+    let damp=bell((p.y-.219)*8.14);
+    let crest=smoothstep(.121,.278,p.y);
+    let facets=smoothstep(.337,.738,.471*strength+.331*sun+.264*nl);
+    let sheen=pow(1.-nv,2.147)*(.207+.793*sun);
+    let rim=crest*facets*sheen;
+    c+=vec3f(1.783,1.861,1.473)*rim;
+    if(f.screen.z==1.){
+      let algae=vec3f(.142,.232,.044)*(.247+.753*strength);
+      c+=algae*damp*(.173+1.618*facets)*smoothstep(-.374,.316,N.y);
+    }
   }
   if(kind==7.){
     let girth=smoothstep(.327,3.32,footprint.x/max(.000013,footprintM));
@@ -828,8 +1031,8 @@ fn lightGround(v:VOut)->vec4f{
     c+=vec3f(.391,.332,.269)*penumbra*twig*(.269+.7*sun);
     c+=twig*vec3f(.479,.409,.319)*smoothstep(.34,.81,n0.y)*(.094+.916*sun)*(.191+noise(p.xz*2.76));
     let ridge=pow(1.-nv,2.19)*sun*smoothstep(.027,.18,nl);
-    let silver=spot((p.xz-vec2f(.837,.013))/vec2f(.5,.376))*bell((p.y-.366)*1.72)*smoothstep(.128,.267,p.y);
-    c+=vec3f(1.124,.904,.561)*silver*(.236+.764*sun)*(.116+nl*.818+hemi*.534);
+    let silver=spot((p.xz-vec2f(.726,.011))/vec2f(.598,.424))*bell((p.y-.389)*1.82)*smoothstep(.128,.267,p.y);
+    c+=vec3f(1.516,1.268,.864)*silver*(.236+.764*sun)*(.116+nl*.818+hemi*.534);
     c+=vec3f(.843,.703,.396)*ridge;
     let rind=volume(p*vec3f(4.32,6.41,5.51));
     let skim=smoothstep(.513,.739,rind.g*.53+rind.r*.316+.38*rind.a);
@@ -859,35 +1062,37 @@ fn lightGround(v:VOut)->vec4f{
     if(mat.x!=31.){
       let splinter=smoothstep(.307,.697,p.x)*(1.-smoothstep(.989,1.167,p.x));
       let tip=splinter*bell((p.y-.038)*18.49)*bell(p.z*4.167);
-      c+=vec3f(2.09,1.887,1.397)*tip*(.181+.819*sun)*(.439+.913*hemi);
+      c+=vec3f(3.47,3.136,2.061)*tip*(.181+.819*sun)*(.439+.913*hemi);
       let halo=pow(sat(1.-nv),2.16)*smoothstep(.147,.269,p.y);
       c+=vec3f(.263,.221,.174)*halo*sun*transmit*sat(n0.y);
     }
   }
   if(kind==5.||kind==2.||kind==18.){
-    let crownLight=spot((p.xz-vec2f(-10.54,-47.41))/vec2f(1.89,2.706))*smoothstep(7.992,12.873,p.y);
-    let breakLight=spot((p.xz-vec2f(-4.996,-42.48))/vec2f(2.146,4.09))*smoothstep(5.733,7.138,p.y);
-    let orchard=spot((p.xz-vec2f(-9.131,-43.136))/vec2f(1.113,2.622))*bell((p.y-5.513)*1.718);
-    let throughGap=spot((p.xz-vec2f(-5.945,-49.314))/vec2f(1.719,5.217))*bell((p.y-7.89)*.691);
-    c+=vec3f(.539,.549,.57)*throughGap*(.471+.79*nl)*(.436+strength);
+    let slopeLight=p.xz-vec2f(-9.956,-47.24)+vec2f(.537,-.078)*(p.y-12.217);
+    let crownLight=spot(slopeLight/vec2f(1.329,2.18))*smoothstep(8.36,12.29,p.y);
+    let lateral=spot(slopeLight/vec2f(1.572,2.14))*bell((p.y-10.449)*.489);
+    let breakLight=spot((p.xz-vec2f(-5.671,-42.84))/vec2f(2.493,4.491))*smoothstep(4.984,7.63,p.y);
+    let orchard=spot((p.xz-vec2f(-9.231,-43.141))/vec2f(1.191,2.681))*bell((p.y-5.363)*1.47);
+    let throughGap=spot((p.xz-vec2f(-7.132,-46.97))/vec2f(1.626,4.486))*bell((p.y-7.414)*.931);
+    c+=vec3f(.361,.372,.341)*throughGap*(.471+.79*nl)*(.436+strength);
     c+=color*vec3f(7.33,7.821,2.261)*orchard*(1.31+nl)*strength;
-    let autumn=spot((p.xz-vec2f(12.03,-55.7))/vec2f(5.88,8.39))*smoothstep(10.,18.,p.y);
-    c+=color*vec3f(1.,.84,.61)*(.26+.74*nl)*strength*(crownLight*6.371+breakLight*select(1.621,3.47,kind==2.||kind==18.)+autumn*2.371);
-    let glade=spot((p.xz-vec2f(5.37,-52.7))/vec2f(3.22,5.61))*smoothstep(9.66,15.63,p.y);
-    let farRim=spot((p.xz-vec2f(13.76,-63.1))/vec2f(1.97,2.03))*smoothstep(18.76,21.99,p.y);
+    let autumn=spot((p.xz-vec2f(11.779,-56.6))/vec2f(5.92,7.44))*smoothstep(11.21,18.61,p.y);
+    c+=color*vec3f(1.,.84,.61)*(.26+.74*nl)*strength*(crownLight*4.679+breakLight*select(1.621,3.47,kind==2.||kind==18.)+autumn*2.371);
+    let glade=spot((p.xz-vec2f(6.52,-52.63))/vec2f(2.87,3.93))*smoothstep(8.194,13.81,p.y);
+    let farRim=spot((p.xz-vec2f(14.81,-63.1))/vec2f(2.02,2.08))*smoothstep(18.76,21.99,p.y);
     let farEdge=spot((p.xz-vec2f(20.67,-61.36))/vec2f(1.81,2.09))*smoothstep(20.92,23.21,p.y);
-    let scatter=farRim+1.089*farEdge;
+    let scatter=.893*farRim+.784*farEdge;
     c+=vec3f(.64,.51,.367)*scatter*(.46+.64*hemi)*(.65+.639*nl);
     let ash=spot((p.xz-vec2f(18.49,-51.39))/vec2f(2.87,3.26))*smoothstep(7.4,12.61,p.y);
-    c+=color*vec3f(1.,.93,.684)*(.21+.74*nl)*strength*(glade*3.47+ash*2.62);
+    c+=color*vec3f(1.,.93,.684)*(.21+.74*nl)*strength*(glade*3.37+ash*1.26);
     if(kind==18.){
       let lit=vec3f(.594,.632,.671);
       let solar=p.xz-p.y*f.sun.xz/f.sun.y;
       let disk=spot((p.xz-vec2f(12.53,-58.14))/vec2f(2.171,2.716))*smoothstep(16.8,19.24,p.y);
       let cone=spot((solar-vec2f(4.13,-42.1))/vec2f(2.9,3.14))*smoothstep(11.4,14.11,p.y);
       let flank=spot((p.xz-vec2f(17.31,-48.1))/vec2f(2.7,3.16))*smoothstep(9.,13.11,p.y);
-      let accent=saturate(.033+.966*disk+.54*cone+.291*flank+.53*breakLight);
-      let spread=vec3f(1.24,1.141,1.053)*strength*(disk*2.19+cone*.761+flank*.941+breakLight*.457);
+      let accent=saturate(.029+.916*disk+.418*cone+.243*flank+.539*breakLight);
+      let spread=vec3f(1.213,1.126,.994)*strength*(disk*1.746+cone*.573+flank*.676+breakLight*.497);
       c=mix(c,vec3f(lum(c))*.83,.517)*accent+color*spread+lit*strength*.014;
     }else if(kind==5.){
       let offset=sat(v.tint.z*.41);
@@ -895,15 +1100,21 @@ fn lightGround(v:VOut)->vec4f{
       let tone=volume(p*vec3f(.417,.617,.471));
       let skyHole=smoothstep(.226,.731,.51*tone.g+.37*tone.r+.24*hemi);
       c+=color*vec3f(.49,.581,.512)*close*(.397+.646*offset)*(.673+.81*skyHole);
-      let height=smoothstep(11.,22.,p.y);
-      let opening=spot((p.xz-vec2f(6.18,-55.31))/vec2f(9.35,6.88))*height;
+      let height=smoothstep(12.73,22.74,p.y);
+      let opening=spot((p.xz-vec2f(6.52,-55.4))/vec2f(8.28,6.711))*height;
       c+=color*vec3f(.81,.844,.792)*opening*(.795+1.88*strength)*(.69+.74*hemi);
       let bead=volume(p*vec3f(.917,1.274,.716));
       let brightTips=smoothstep(.35,.806,.43*bead.r+.38*bead.b+.271*uv.y);
-      let glow=(opening+1.25*crownLight+.233*autumn+1.721*scatter)*brightTips;
+      let glow=(opening+1.019*crownLight+.233*autumn+1.721*scatter)*brightTips;
       c+=color*vec3f(1.687,1.797,1.551)*glow*(.379+sun)*strength;
       let wrap=smoothstep(.12,.716,.49*bead.r+.26*bead.b+.271*uv.y);
       c+=vec3f(.061,.089,.114)*wrap*(.311+.74*hemi)*(.64*opening+1.261*crownLight+.721*autumn);
+      // Scattered light under the outer whorls. Flattening the change of
+      // elevation within a branch gives the boughs depth in backlight.
+      let lap=smoothstep(.294,.671,.671*tone.g+.329*bead.r);
+      let ledge=.31+.69*smoothstep(.22,.694,hemi*.461+.539*lap);
+      c+=vec3f(.071,.106,.089)*lateral*ledge*(.241+1.419*nl+.381*strength);
+      c+=color*lateral*(.09+1.21*wrap)*(.33+.781*sun);
     }
   }
   if(p.y>1.4&&canopy>.01){
@@ -911,14 +1122,16 @@ fn lightGround(v:VOut)->vec4f{
     let solar=p.xz-p.y*f.sun.xz/f.sun.y;
     let gap=spot((solar-vec2f(-9.317,-36.733))/vec2f(2.14,2.21))*smoothstep(4.387,6.713,p.y);
     let rimLight=spot((solar-vec2f(-20.91,-37.37))/vec2f(2.15,3.71))*smoothstep(8.4,13.6,p.y);
-    let top=spot((solar-vec2f(-3.29,-42.54))/vec2f(3.09,3.47))*smoothstep(10.96,16.31,p.y);
-    let clearing=spot((solar-vec2f(11.96,-40.19))/vec2f(.891,1.719))+
-                 spot((solar-vec2f(14.98,-41.72))/vec2f(.887,1.481));
+    // A narrower opening reaches the lower east-facing needles. Its
+    // footprint is projected along the incident light, like the sun map.
+    let top=spot((solar-vec2f(-.65,-45.47))/vec2f(2.74,1.916))*smoothstep(7.03,10.04,p.y);
+    let clearing=spot((solar-vec2f(12.11,-42.35))/vec2f(.873,1.499))+
+                 spot((solar-vec2f(13.79,-42.81))/vec2f(1.107,1.777));
     let nearPine=spot((solar-vec2f(-11.371,-39.412))/vec2f(1.74,2.12));
-    let ash=spot((solar-vec2f(2.37,-48.39))/vec2f(.91,2.6));
+    let ash=spot((solar-vec2f(2.59,-46.12))/vec2f(.93,2.19));
     let trees=volume(vec3f(solar*.079,p.y*.029));
     let penumbra=.52+.88*smoothstep(.241,.742,.64*trees.b+.36*trees.g);
-    let beam=(gap*2.115+rimLight*.848+top*2.08+ash*1.127*smoothstep(7.1,10.2,p.y)+nearPine*1.979+
+    let beam=(gap*2.115+rimLight*.671+top*3.79+ash*1.49*smoothstep(7.1,10.2,p.y)+nearPine*1.979+
               clearing*3.14*smoothstep(6.1,7.84,p.y))*penumbra*smoothstep(2.,4.5,p.y);
     let scattered=mix(vec3f(lum(color)),color,.42);
     let scatterTree=volume(p*vec3f(.663,.449,.542));
@@ -948,8 +1161,16 @@ fn lightGround(v:VOut)->vec4f{
     let bands=volume((p+f.sun.xyz*depth*.93)*vec3f(.074,.121,.078));
     let waterLight=smoothstep(.269,.716,.6*bands.r+.4*bands.g);
     let natural=select(vec3f(.503,1.079,1.161),vec3f(.84,1.043,.978),diving);
-    let sunLight=(penumbra+(1.-penumbra)*sun)*(.234+1.731*nl)*beams*(.671+.524*waterLight);
+    let entry=projectedSkin(p);
+    let solarPower=focusedAt(entry);
+    let shadow=mix(sun,solarPower.a,fluxWeight((entry-lightRect.xy)*lightRect.zw)*.76);
+    let lit=max(0.,dot(N,transmittedSun()));
+    let sunLight=(penumbra+(1.-penumbra)*shadow)*(.179+1.891*lit)*beams*(.629+.53*waterLight);
     c=color*(skyDiffuse+sunTransmit*natural*sunLight);
+    if(kind==4.){
+      let waterGloss=.041*gloss*highlight*sun;
+      c+=sunTransmit*natural*waterGloss;
+    }
     if(kind==10.){
       let film=volume(p*vec3f(1.683,2.746,2.319));
       let growth=smoothstep(.376,.76,.51*film.b+.411*film.g+.12*N.y);
@@ -1013,19 +1234,23 @@ fn lightGround(v:VOut)->vec4f{
     let leafClump=select(.0,aperture,leaf);
     let gaps=smoothstep(.471,.827,clump.b*.62+clump.r*.38);
     let crownDensity=smoothstep(.57,.998,.31*hemi+.42*strength+.21*nl);
-    let rays=mix(.619,2.011,gaps)*(.864+.632*penetration);
+    let rays=mix(.529,2.14,gaps)*(.864+.632*penetration);
     let penumbra=mix(.067,1.22,crownDensity)*rays;
     let tips=smoothstep(.031,.323,lum(c));
     let crownRim=smoothstep(.129,.471,lum(c))*(.119+.883*sun);
     let shoulder=mix(.59,1.64,smoothstep(.31,.58,lum(c)));
     let warmCurl=smoothstep(.528,.699,.719*clump.b+.281*clump.r);
     let radiance=vec3f(1.047,1.,.914)*(.196+1.137*warmCurl);
-    let cellLight=.437*penumbra-.932+tips*.171+crownRim*1.333;
+    let cellLight=.473*penumbra-.941+tips*.17+crownRim*1.346;
     c*=1.+leafClump*cellLight;
     c+=leafClump*radiance*crownRim*.143;
     c=mix(c,min(c*shoulder,vec3f(1.29)),leafClump*smoothstep(.31,.69,lum(c)));
     if(kind==24.||kind==32.||kind==23.){c*=1.-.841*canopy*bell((p.y-1.831)*.249);}
     c*=mix(vec3f(1.),vec3f(1.09,.979,.879),leafClump);
+    // Moisture in the opening below the sunlit old fir also catches
+    // low-angle diffuse sunlight reflected from the rock shelf.
+    let apertureLight=spot((p.xz-vec2f(-9.184,-45.38))/vec2f(4.14,4.953))*bell((p.y-7.434)*.622);
+    c+=vec3f(.039,.051,.047)*apertureLight*(.614+.782*penetration);
     let inCloud=canopy*bell((p.y-3.217)*.36)*(.23+clump.r*.72+clump.b*.81);
     let understory=smoothstep(.153,.738,clump.r*.581+clump.g*.419);
     let wetAir=smoothstep(14.,31.,p.y);
@@ -1037,7 +1262,7 @@ fn lightGround(v:VOut)->vec4f{
     }
     let scatter=1.-aperture*(.21+.194*penetration)+inCloud*.196*understory+wetAir*.349-
                 .173*smoothstep(.119,.69,lum(c))*leafClump;
-    let shelter=1.+.091*canopy*(1.-smoothstep(1.,11.,p.y));
+    let shelter=1.+.063*canopy*(1.-smoothstep(1.,11.,p.y));
     let fog=1.-exp(-dist*.0146*max(.236,scatter)*f.tune.z*shelter);
     c=mix(c,atmospheric(p,d,V),fog);
     if(f.screen.z==1.){

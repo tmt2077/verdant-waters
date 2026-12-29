@@ -1,8 +1,11 @@
 // Vertex, material, sky and placement data are read back from L_VerdantFalls.
+import {createSunPool} from './sun-pool.js';
 import * as M from './mat4.js';
+import {foliageVisibility,branchRanges} from './foliage.js';
 import {forest} from './forest.js';
 import {lens} from './lens.js';
-import {createWater} from './water.js';
+import {createWater,prepareWater} from './water.js';
+import anchor from './falls-origin.json';
 import {reedFlow} from './reed-flow.js';
 
 const Z='depth32float', HDR='rgba16float', maxDistance=145;
@@ -101,25 +104,25 @@ async function allocate(){
     if(!textures.has(key))textures.set(key,decode(bytes,srgb));
     return textures.get(key);
   }
-  function geometry(bytes,usage){
+  function geometry(bytes,usage,sorted){
     const key=[usage,bytes.byteOffset,bytes.byteLength].join('/');
-    if(!buffers.has(key))buffers.set(key,put(device,bytes,usage));
+    if(!buffers.has(key))buffers.set(key,put(device,sorted||bytes,usage));
     return buffers.get(key);
   }
   const side=mobile?2048:4096;
   const shadowMap=device.createTexture({label:'Active sun depth',size:[side,side],format:Z,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
   const activeSide=mobile?768:1536;
   const motionMap=device.createTexture({label:'Dynamic daylight',size:[activeSide,activeSide],format:Z,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
-  return {adapter,device,mobile,image,geometry,shadowMap,motionMap,movingVP:M.create(),shadowEnabled:false,sunOwner:null};
+  return {adapter,device,mobile,createSunPool,image,geometry,shadowMap,motionMap,movingVP:M.create(),shadowEnabled:false,sunOwner:null};
 }
 
-export async function openField(canvas,read,progress=()=>{}){
-  const shared=await graphics();
-  const {device,adapter,geometry,image}=shared;
-  const fmt=navigator.gpu.getPreferredCanvasFormat(), ctx=canvas.getContext('webgpu');
-  ctx.configure({device,format:fmt,alphaMode:'opaque'});
-  const errors=[];
-  device.addEventListener('uncapturederror',e=>{if(errors.length<4)console.error('GPU',e.error.message);errors.push(e.error.message)});
+const fieldKernels=new WeakMap();
+function fieldPrograms(device){
+  if(!fieldKernels.has(device))fieldKernels.set(device,buildFieldPrograms(device));
+  return fieldKernels.get(device);
+}
+async function buildFieldPrograms(device){
+  const fmt=navigator.gpu.getPreferredCanvasFormat();
   const makeShader=async(label,code)=>{
     const m=device.createShaderModule({label,code});
     const info=await m.getCompilationInfo();
@@ -127,12 +130,7 @@ export async function openField(canvas,read,progress=()=>{}){
     if(errs.length) throw Error(label+' '+errs.map(x=>x.lineNum+' '+x.message).join(' '));
     return m;
   };
-  progress(.06);
-  const [terrain,post,geo,shading,ambient]=await Promise.all([
-    makeShader('Verdant',forest),makeShader('Optics',lens),
-    read('geometry').then(zipOpen),read('shading'),read('skylight').then(zipOpen)
-  ]);
-  device.pushErrorScope('validation');
+  const [terrain,post]=await Promise.all([makeShader('Verdant',forest),makeShader('Optics',lens)]);
   const V=GPUShaderStage.VERTEX,F=GPUShaderStage.FRAGMENT,B=V|F;
   const uniform=(binding,visibility=B)=>({binding,visibility,buffer:{type:'uniform'}});
   const tex=(binding,sampleType='float',viewDimension='2d')=>({binding,visibility:F,texture:{sampleType,viewDimension}});
@@ -144,7 +142,7 @@ export async function openField(canvas,read,progress=()=>{}){
   const sunLayout=layout([uniform(0),sampler(4),reedBinding]);
   const matLayout=layout([tex(0),tex(1),uniform(2)]);
   const postLayout=layout([tex(0),tex(1,'depth'),sampler(2),tex(3),uniform(4)]);
-  const pipeline=(name,layouts,module,vs,fs,buffers,format,depth,bias=0)=>device.createRenderPipeline({
+  const pipeline=(name,layouts,module,vs,fs,buffers,format,depth,bias=0)=>device.createRenderPipelineAsync({
     label:name,layout:device.createPipelineLayout({bindGroupLayouts:layouts}),
     vertex:{module,entryPoint:vs,buffers},fragment:{module,entryPoint:fs,targets:format?(fs==='grade'?[{format},{format:HDR}]:fs.startsWith('sample')?[{format},{format:'r16uint'}]:[{format}]):[]},
     primitive:{topology:'triangle-list',cullMode:'none'},
@@ -158,9 +156,44 @@ export async function openField(canvas,read,progress=()=>{}){
   const shadow=pipeline('Sun visibility',[sunLayout,matLayout],terrain,'place','shadow',inputs,null,'write',2);
   const atmosphere=pipeline('Dome',[globalLayout],terrain,'plane','sky',[],HDR,'read');
   const grade=pipeline('Presentation',[globalLayout,postLayout],post,'plane','grade',[],fmt,false);
+  const queue={ground,sampledGround,sampledSky,shadow,atmosphere,grade};
+  const all=await Promise.all(Object.values(queue));
+  return {bind,globalLayout,sunLayout,matLayout,postLayout,...Object.fromEntries(Object.keys(queue).map((name,i)=>[name,all[i]]))};
+}
+// Common material archives are keyed by range in graphics.image, so the
+// renderer will pick up these exact textures, even during a scene change.
+export async function primeFallsMaterials(shading){
+  const {image,mobile}=await graphics();
+  const [textures,bytes]=header(shading),jobs=Object.values(textures);
+  const job=async()=>{
+    while(jobs.length){
+      const m=jobs.shift();
+      await image(bytes(m.color));
+      if(m.normal)await image(bytes(m.normal),false);
+    }
+  };
+  await Promise.all(Array.from({length:mobile?3:5},job));
+}
+export function prepareField(){
+  // A rejected pipeline is surfaced by openField when this view is used.
+  graphics().then(({device})=>Promise.all([prepareWater(device,anchor),fieldPrograms(device)])).catch(()=>{});
+}
+export async function openField(canvas,read,progress=()=>{}){
+  const shared=await graphics();
+  const {device,adapter,geometry,image}=shared;
+  const fmt=navigator.gpu.getPreferredCanvasFormat(), ctx=canvas.getContext('webgpu');
+  ctx.configure({device,format:fmt,alphaMode:'opaque'});
+  const errors=[];
+  device.addEventListener('uncapturederror',e=>{if(errors.length<4)console.error('GPU',e.error.message);errors.push(e.error.message)});
+  progress(.06);
+  const [programs,geo,shading,ambient]=await Promise.all([
+    fieldPrograms(device),read('geometry').then(zipOpen),read('shading'),read('skylight').then(zipOpen)
+  ]);
+  const {bind,globalLayout,sunLayout,matLayout,postLayout,ground,sampledGround,sampledSky,shadow,atmosphere,grade}=programs;
+  device.pushErrorScope('validation');
   const [level,g]=header(geo);
   const fluid=window.waterPlay?.fluid.falls;
-  const water=createWater(device,level.plume,fluid);
+  const water=await createWater(device,level.plume,fluid,shared);
   const reeds=reedFlow(device,fluid);
   const lin=device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear'});
   const repeat=device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear',addressModeU:'repeat',addressModeV:'repeat',addressModeW:'repeat',maxAnisotropy:4});
@@ -193,10 +226,12 @@ export async function openField(canvas,read,progress=()=>{}){
     const props=put(device,new Float32Array([kind,kind===7?.007:kind===6?.024:.013,1,0]),GPUBufferUsage.UNIFORM);
     materials[key]={bg:bind(matLayout,[ref.color.createView(),ref.normal.createView(),{buffer:props}])};
   }
-  const toGpu=(part)=>part.levels.map(l=>({
+  const toGpu=(part,name)=>part.levels.map((l,lod)=>{
+    const cut=lod===0?branchRanges(name,l,g):null;
+    return {ranges:cut?.ranges,
     v:geometry(g(l.v),GPUBufferUsage.VERTEX),
-    i:geometry(g(l.i),GPUBufferUsage.INDEX),count:l.i[1]/(l.small?2:4),format:l.small?'uint16':'uint32'
-  }));
+    i:geometry(g(l.i),GPUBufferUsage.INDEX,cut?.indices),count:l.i[1]/(l.small?2:4),format:l.small?'uint16':'uint32'
+  }});
   let maxCount=0;
   const objects=level.models.map(o=>{
     const data=g(o.instances);
@@ -210,9 +245,10 @@ export async function openField(canvas,read,progress=()=>{}){
       instances.push({m,center,r:s*o.radius});
     }
     maxCount+=instances.length;
-    const parts=o.parts.map(part=>({mat:materials[part.mat].bg,levels:toGpu(part)}));
+    const parts=o.parts.map(part=>({mat:materials[part.mat].bg,levels:toGpu(part,o.name)}));
     return {name:o.name,instances,parts,hasLod:parts.some(p=>p.levels.length>1)};
   });
+  const foliage=foliageVisibility(device,level.models,objects,g);
   const details=window.waterPlay?.terrain?.area(objects,'falls');
   const rt=(w,h,format=HDR,extra=0)=>device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING|extra});
   const sunMap=shared.shadowMap;
@@ -225,15 +261,16 @@ export async function openField(canvas,read,progress=()=>{}){
     return {bg,ubo,raw,instances,placements:new Float32Array(maxCount*12)};
   }
   const radiance=viewState(),sunlight=viewState(true),main=viewState(),reflection=viewState();
-  const params={sun:[-.034,.984,-.294],power:2.53,tune:[1.495,1.54,.00016,1.18],quality:2,reflectionGain:1.32,detail:1,scale:1,mirrorScale:.78,taa:true};
+  const params={sun:[-.145,.938,-.322],power:2.53,tune:[1.495,1.54,.00016,1.18],quality:2,reflectionGain:1.32,detail:1,scale:1,mirrorScale:.78,taa:true};
   const temporal=device.createBuffer({size:96,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   let lastCamera,previousTime=-1;
   const offsets=[[0,-.16667],[-.25,.16667],[.25,-.3889],[-.375,-.0556],[.125,.2778],[-.125,-.2778],[.375,.0556],[-.4375,.3889]];
-  let sunVP,shadowDirty=true,framebuffers={},cw=0,ch=0,postBg,stats={},frameId=0;
+  let sunVP,sunEye,shadowDirty=true,framebuffers={},cw=0,ch=0,postBg,stats={},frameId=0;
   function configureSun(){
     const [x,y,z]=params.sun;
     const m=Math.hypot(x,y,z);params.sun=[x/m,y/m,z/m];
     const at=[0,3,-1],eye=at.map((v,i)=>v+params.sun[i]*52);
+    sunEye=eye;
     const sunLook=M.lookAt(M.create(),eye,at,[0,0,-1]);
     sunVP=mul(M.orthoZO(M.create(),-20,20,-24,24,.2,112),sunLook);
     shadowDirty=true;
@@ -249,12 +286,14 @@ export async function openField(canvas,read,progress=()=>{}){
   }
   function drawGeometry(pass,state,cam,isSun,mirrored){
     const planes=planeSet(cam.vp);
-    let k=0,tris=0;
+    const separate=state!==radiance;
+    const reserve=separate?foliage.slots:0;
+    let k=reserve,tris=0;
     const all=state.placements;
     const cut=state===main?details?.frame:state===reflection?details?.mirror:null;
     pass.setPipeline(isSun?shadow:cut?.capturing?sampledGround:ground);pass.setBindGroup(0,state.bg);
     pass.setVertexBuffer(1,state.instances);
-    for(const model of objects){
+    for(const model of separate?foliage.opaque:objects){
       const near=[],far=[];
       const threshold=mirrored?.177:.080;
       for(const s of model.instances){
@@ -289,7 +328,8 @@ export async function openField(canvas,read,progress=()=>{}){
         }
       }
     }
-    if(k>0)device.queue.writeBuffer(state.instances,0,all,0,k*12);
+    if(k>reserve)device.queue.writeBuffer(state.instances,reserve*48,all,reserve*12,(k-reserve)*12);
+    k-=reserve;
     if(!mirrored&&!isSun)stats={tris,count:k,frame:frameId};
   }
   function resize(w,h){
@@ -318,9 +358,12 @@ export async function openField(canvas,read,progress=()=>{}){
     const enc=device.createCommandEncoder();
     if(shadowDirty||shared.sunOwner!==sunlight){
       shared.sunOwner=sunlight;
-      const sunCam=setup(sunVP,[0,55,0]);updateFrame(sunlight,sunCam,0,false);
+      const sunCam=setup(sunVP,sunEye);updateFrame(sunlight,sunCam,0,false);
       const p=enc.beginRenderPass({colorAttachments:[],depthStencilAttachment:ztarget(sunMap)});
-      drawGeometry(p,sunlight,sunCam,true,false);p.end();shadowDirty=false;
+      drawGeometry(p,sunlight,sunCam,true,false);p.end();
+      foliage.prepare(enc,sunlight,sunCam,sunMap,params.detail,false,true,planeSet(sunCam.vp));
+      const leaves=enc.beginRenderPass({colorAttachments:[],depthStencilAttachment:{...ztarget(sunMap),depthLoadOp:'load'}});
+      foliage.draw(leaves,shadow,sunlight,[]);leaves.end();shadowDirty=false;
     }
     details?.prepare(enc,real,reflect,ch,vfov,params,planeSet(real.vp),planeSet(reflect.vp),yaw,pitch,cw);
     const life=window.waterPlay?.gpu,outing=window.waterPlay?.worlds.falls;
@@ -334,7 +377,7 @@ export async function openField(canvas,read,progress=()=>{}){
     fluid?.jet?.update(enc,real,time);
     fluid?.step(enc,outing,time,eye);
     reeds.step(enc,outing,eye);
-    water.update({vp:real.vp,invVP:real.inv,eye,mirrorVP:reflect.vp,mirrorEye:reflect.eye,time,sunVP,sun:params.sun,
+    water.update({enc,vp:real.vp,invVP:real.inv,eye,mirrorVP:reflect.vp,mirrorEye:reflect.eye,time,sunVP,sun:params.sun,
       reflectionGain:params.reflectionGain,hits:outing?.impacts||[],wake:outing?.wake,movingVP:shared.shadowEnabled?shared.movingVP:null});
     const {scene,depth,mirror:mir,dMirror,result}=framebuffers;
     function renderView(state,cam,color,depth,ref){
@@ -342,7 +385,11 @@ export async function openField(canvas,read,progress=()=>{}){
       const census=cut?.measure(color,cam);
       let pass=enc.beginRenderPass({colorAttachments:census?[target(color),target(census)]:[target(color)],depthStencilAttachment:ztarget(depth)});
       pass.setPipeline(census?sampledSky:atmosphere);pass.setBindGroup(0,state.bg);pass.draw(3);
-      drawGeometry(pass,state,cam,false,ref);
+      drawGeometry(pass,state,cam,false,ref);pass.end();
+      foliage.prepare(enc,state,cam,depth,params.detail,ref,false,planeSet(cam.vp));
+      pass=enc.beginRenderPass({colorAttachments:census?[target(color,'load'),target(census,'load')]:[target(color,'load')],
+        depthStencilAttachment:{...ztarget(depth),depthLoadOp:'load'}});
+      foliage.draw(pass,census?sampledGround:ground,state,census?[HDR,'r16uint']:[HDR]);
       if(census){
         pass.end();cut.gather(enc);
         pass=enc.beginRenderPass({colorAttachments:[target(color,'load')],depthStencilAttachment:{...ztarget(depth),depthLoadOp:'load'}});
@@ -376,5 +423,5 @@ export async function openField(canvas,read,progress=()=>{}){
   const err=await device.popErrorScope();
   if(err)throw Error(err.message);
   progress(.94);
-  return {draw,resize,device,adapter,params,configureSun,errors,get stats(){return stats},destroy(){details?.dispose();reeds.free();water.destroy();ctx.unconfigure()}};
+  return {draw,resize,device,adapter,params,configureSun,errors,get stats(){return stats},destroy(){foliage.destroy();details?.dispose();reeds.free();water.destroy();ctx.unconfigure()}};
 }

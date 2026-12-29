@@ -90,6 +90,7 @@ fn lipNoise(x:f32,phase:f32)->f32{
   let u=2.*uv.x-1.;
   let t=uv.y;
   var elapsed=select((t-.225)*1.348,(t-.225)*1.801-min(0.,t-.225)*min(0.,t-.225)*42.,t<.225);
+  if(!thread && jetArea.tess.w>.0){elapsed=max(.0,elapsed);}
   if(thread){elapsed=-.048+1.09*t;}
   let s=max(elapsed,0.);
   let above=max(0.,-elapsed);
@@ -162,6 +163,14 @@ fn lipNoise(x:f32,phase:f32)->f32{
     coordinate+=(flow.x-.12)*.089*weight*wet-.007*widthChange*flow.z;
     liquid=mix(liquid,vec4f(density,ribbon.z,ribbon.w,clamp(-flow.y*.109,.0,1.2)),weight);
   }
+  if(!thread&&jetArea.tess.w>.0&&elapsed<.238){
+    // The first transverse row is the measured upstream boundary. The
+    // measured front and back faces of the descending sheet take over
+    // as the jet gathers speed.
+    let top=channelSurface(vec2f(uv.x,.0));
+    let lifted=top.p+vec3f(flightX(s)+s*delta,-lip.y*s*(.059+.941*s),s*(1.014+depth*.251));
+    p=mix(lifted,p,smoothstep(.0,.221,s));
+  }
   return FallV(view.vp*vec4f(p,1.),p,vec2f(u,elapsed),id,vec3f(coordinate,phase,halfWidth),liquid);
 }
 // Fine strands are stretched by gravity. The lower foot is more transparent
@@ -207,7 +216,7 @@ fn ligament(i:FallV)->vec4f{
   let widthFactor=1.-smoothstep(.421,.608,abs(i.p.x-lip.x-flightX(s)));
   let diffuse=mix(vec3f(.132,.196,.182),bright,.727);
   let split=(.073+.918*bead)*(.198+.802*widthFactor);
-  let a0=alpha*crossSection*split*smoothstep(.01,.313,s)*smoothstep(-.043,.16,i.p.y);
+  let a0=alpha*crossSection*split*smoothstep(.115,.318,s)*smoothstep(-.043,.16,i.p.y);
   if(a0<.004||submerged(i.p)){discard;}
   return vec4f(airFog(diffuse,D),min(.84,a0));
 }
@@ -432,6 +441,56 @@ fn shadeFall(i:FallV)->vec4f{
   alpha=alpha*(1.-.122*dispersed-.197*swollen)+thickness*edge*m*.065;
   let transition=smoothstep(.0,.228,i.p.y)*(1.-smoothstep(.336,.798,i.p.y));
   linear*=1.-.126*transition;
+  if(!thread&&jetArea.tess.w>.0){
+    let broken=.238*(aligned.b-.5)+.224*(streaks.b-.5)+.287*(filaments.r-.45)+.078*(sheen.y-.49);
+    let start=smoothstep(.083,.273,s+broken+.018*abs(u));
+    let waterColor=vec3f(.016,.037,.025)*(.76+.698*clumps)+vec3f(.089,.108,.13)*glitterRim*glitterRim;
+    let fleck=smoothstep(.735,1.01,.543*aligned.b+.33*a.x+.211*streaks.g+.2*abs(u));
+    linear=mix(waterColor+.367*fleck,linear,start);
+    alpha=mix(.585*edge,alpha,start)*(.66+.34*smoothstep(.05,.417,s));
+    let cleft=.44*ridge(x+.212+.051*sin(19.63*clock),.072)+.42*ridge(x-.12+.037*sin(26.1*clock),.036);
+    alpha*=1.-cleft*smoothstep(.066,.163,s)*(1.-smoothstep(.244,.478,s));
+    linear*=1.-(1.-smoothstep(.148,.431,s))*(.172+.291*cleft);
+  }else if(thread&&jetArea.tess.w>.0){
+    let release=.135+.094*h.z-.094*(pack.g-.5)-.083*abs(u)*(.65+.51*veil);
+    let wake=smoothstep(release-.04,release+.198,s);
+    alpha*=wake;
+    linear*=.44+.56*wake;
+  }
+  // Projected footprint of short, vertically accelerating folds. They
+  // start at a common time even as the front and back surfaces separate.
+  let fallView=1.-smoothstep(.284,1.32,view.eyeTime.y-lip.y);
+  let wash=smoothstep(.081,.198,s)*(1.-smoothstep(.286,.694,s));
+  let crestTint=(1.-smoothstep(.139,.312,s))*fallView;
+  let fracture=vec2f(warp+.008*(pack.y-.5),clock+.008*(pack.z-.5));
+  let highlights=textureSampleBias(aeration,waveSampler,fracture*vec2f(1.478,4.267),-.21);
+  let pearl=smoothstep(.474,.896,.627*highlights.r+.27*highlights.b+.216*foldB.a+.136*(charge.b-.48));
+  let silver=vec3f(.724,.889,.996)*(.43+.823*pearl)*(.421+.65*cliff);
+  linear=mix(linear,linear*1.116+.24*silver,crestTint);
+  linear*=1.-.051*wash+.048*flight;
+  linear+=(.176*wash+.067*flight)*pearl*silver;
+  alpha+=.119*(.741*crestTint+.312*wash)*edge*pearl;
+  alpha*=1.+.12*crestTint+.047*flight-.108*wash;
+  // Air draws out small cusps in accelerating parcels. The leading
+  // cusp catches the light, the diverging edge behind it thins out.
+  let beadAxis=vec2f(bodyX+.013*foldA.r+.018*charge.b,clock);
+  let knots=textureSampleBias(aeration,waveSampler,beadAxis*vec2f(3.57,8.194),-.115);
+  let spark=smoothstep(.54,.807,.569*knots.b+.342*knots.r+.351*highlights.a+.174*(aligned.b-.49));
+  let band=smoothstep(.067,.179,s)*(1.-smoothstep(.465,.829,s));
+  let neckline=smoothstep(.261,.657,.387*knots.y+.31*charge.x+.301*pack.z+.187*(foldB.z-.5));
+  let lobes=band*(1.-neckline);
+  alpha*=1.-.34*lobes+.139*band*spark;
+  linear*=1.-.281*lobes+.099*band;
+  linear+=vec3f(.516,.598,.642)*spark*spark*band*(.37+.71*neckline);
+  // On the lower half the sheet is narrowest and the entrained volume
+  // opens into filaments. Keep broad air gaps between the bright streaks.
+  let swift=smoothstep(.366,.562,s)*(1.-smoothstep(.669,.941,s));
+  let airborne=1.-smoothstep(.294,.759,.319*charge.b+.441*highlights.b+.337*knots.z+.191*(pack.r-.6));
+  let remain=.316+.684*airborne;
+  alpha*=1.-.246*swift*remain;
+  linear*=1.-.304*swift*remain+.214*smoothstep(.722,.942,s);
+  let rimSpark=pow(saturate(.867*highlights.y+.469*knots.b+.316*beads.y-.237),5.7);
+  linear+=vec3f(.633,.894,.941)*swift*rimSpark;
   if(submerged(i.p)||alpha<.007){discard;}
   return vec4f(airFog(linear,distance(view.eyeTime.xyz,i.p)*.8),min(.932,alpha));
 }
@@ -556,7 +615,8 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
     // release includes gravity, the speed of the lip and a little drag.
     let born=.072+.376*h.y;
     let a=jet.age-born;
-    if(a<=0.||a>.529){
+    let fuel=.246+.331*jet.foot.y+.227*jet.foot.w+.149*abs(jet.foot.z);
+    if(a<=0.||a>.529||(jetArea.run.x>.5&&g.z>fuel)){
        return PlumeV(vec4f(2.,2.,2.,1.),vec3f(0.),vec2f(.0),vec4f(.0));
     }
     let interval=.167+.177*jet.lift+.059*jet.seed;
@@ -575,6 +635,13 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
   }else{
     // Fragments of each breaking wave follow short ballistic arcs.
     let jet=burst((id-19350u)%45u,now);
+    // Throttle secondary spray by the launch impulse. Birth acceptance
+    // is fixed for each trajectory, so thinning never blinks mid-flight.
+    let quota=.078+.139*jet.foot.y+.269*jet.foot.w+.027*abs(jet.foot.z);
+    let accepted=fract(h.x*.373+g.x*.776+jet.seed);
+    if(jetArea.run.x>.5&&accepted>quota){
+       return PlumeV(vec4f(2.,2.,2.,1.),vec3f(0.),vec2f(.0),vec4f(.0));
+    }
     let phase=(jet.age-.213*h.z)*1.49;
     age=clamp(phase,0.,1.);
     let lift=jet.lift*(.56+.77*g.y);
@@ -594,6 +661,16 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
   if(jetArea.run.x>.0){
     // Reserve only an unresolved fraction for sub-pixel spray below the
     // simulation spacing. The measured tracks carry the large drops.
+    if(kind==2.){
+      let lateral=smoothstep(.354,1.26,abs(p.x-plunge.x));
+      let small=smoothstep(.0017,.0047,radius.x);
+      // At a distance a cloud of tiny drops should carry the same
+      // energy as a few resolved beads, not a solid sheet of white.
+      let air=smoothstep(.069,.321,p.y);
+      let airborne=.753+.178*air;
+      let ratio=select(.67,.745,id>=31830u)*(.768-.106*lateral+.319*small)*airborne;
+      alpha*=ratio;
+    }
     if(kind==0.){alpha*=.563;}
     else if(kind==1.){
       let section=clamp((p.xy-jetArea.upper.xy)*jetArea.upper.zw,vec2f(.008),vec2f(.992));
@@ -605,7 +682,9 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
       radius*=vec2f(.906,1.202);
       let tension=abs(p.z-sheet.x);
       let tip=1.-smoothstep(.19,.84,age);
-      let k=.394-.227*tip+.291*sheet.w+.124*(1.-weight);
+      let parted=smoothstep(.12,.45,age)*(1.-smoothstep(.719,.931,age));
+      let side=smoothstep(.251,.416,abs(p.x-lip.x-flightX(age)));
+      let k=(.394-.227*tip+.291*sheet.w+.124*(1.-weight))*(1.+parted*side*.692);
       let packet=smoothstep(.045,.374,(g.z+.47*h.z-.562));
       alpha*=k*(.286+.384*packet+.491*smoothstep(.013,.092,tension));
     }
@@ -816,6 +895,9 @@ fn shadeCrest(i:PlumeV)->vec4f{
     let stretching=smoothstep(.199,.801,i.uv.y+.146*age)*kinetic;
     coverage=min(.791,coverage*(1.+.938*wall)+i.attr.x*wall*(.131+.253*holes)*(.478+.394*jets));
     coverage*=1.-stretching*(1.-holesInRim);
+    let thinAir=smoothstep(.079,.217,i.p.y)*smoothstep(.149,.561,i.uv.y);
+    let cracks=smoothstep(.12,.582,.568*shatter.r+.362*shatter.b+.247*foamMap.x);
+    coverage*=(1.-thinAir*(.686-.371*cracks))*(.917+.159*kinetic);
     coverage*=1.-.49*smoothstep(.341,.517,i.p.y)*(.398+.57*neck);
     let slant=smoothstep(.121,.383,i.p.y)*smoothstep(.174,.61,i.uv.y);
     coverage*=(.918+.137*pinholes)*(1.-.282*slant*(1.-.695*pinholes));

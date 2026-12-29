@@ -102,3 +102,39 @@ struct ScreenVert{ @builtin(position) pos:vec4f, @location(0) uv:vec2f }
   let q=vec2f(f32((k<<1u)&2u),f32(k&2u));
   return ScreenVert(vec4f(q*vec2f(2,-2)+vec2f(-1,1),0,1),q);
 }
+@group(0) @binding(13) var solarFlux:texture_2d<f32>;
+@group(0) @binding(14) var<uniform> lightRect:vec4f;
+// Underwater distances are measured along the refracted solar ray.
+// Look up the three optical path lengths at one point on the water skin.
+fn transmittedSun()->vec3f{
+  let horizontal=f.sun.xz*.75018755;
+  return vec3f(horizontal.x,sqrt(max(.01,1.-dot(horizontal,horizontal))),horizontal.y);
+}
+fn projectedSkin(p:vec3f)->vec2f{
+  let light=transmittedSun();
+  return p.xz-light.xz*(p.y/light.y);
+}
+fn fluxWeight(uv:vec2f)->f32{
+  let gap=min(uv,1.-uv);
+  return smoothstep(.013,.115,min(gap.x,gap.y));
+}
+fn focusedAt(q:vec2f)->vec4f{
+  let uv=(q-lightRect.xy)*lightRect.zw;
+  let v=textureSampleLevel(solarFlux,tiled,clamp(uv,vec2f(.012),vec2f(.988)),0.);
+  // Fade out before reaching the edge, even during a grid recenter.
+  return mix(vec4f(1.,1.,1.,.39),v,fluxWeight(uv));
+}
+fn focusing(signal:vec3f,h:f32)->f32{
+  let near=mix(signal.x,signal.y,smoothstep(.57,1.52,h));
+  let power=mix(near,signal.z,smoothstep(1.52,2.77,h));
+  return mix(1.,power,smoothstep(.017,.46,h)*(1.-.58*smoothstep(3.,8.,h)));
+}
+fn powerPeak(v:f32)->f32{
+  let light=max(.0,v-1.074);
+  return light*light/(.185+light*(1.+.166*light));
+}
+fn lantern(uv:vec2f,t:f32)->f32{
+  let a=textureSampleLevel(waves,tiled,uv*.063+vec2f(.0017,.0031)*t,1.31);
+  let b=textureSampleLevel(waves,tiled,vec2f(.0671*uv.x+.157*uv.y,.157*uv.x-.0671*uv.y)+.046*(a.rg-.5)-vec2f(.0059,.0011)*t,1.6);
+  return smoothstep(.329,.695,.557*a.b+.443*b.b);
+}

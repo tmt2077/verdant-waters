@@ -3,6 +3,7 @@
 import {decodeFlip} from './flip.js';
 import {decodeRoll} from './roll.js';
 import {decodeHead} from './head.js';
+import {decodeIntake} from './intake.js';
 import {splashEmitter} from './aerosol.js';
 export function blankWaterfall(device){
   const B=GPUBufferUsage,T=GPUTextureUsage;
@@ -33,9 +34,9 @@ function rollerMesh(device,width,height,n){
   new Uint16Array(buffer.getMappedRange()).set(tris);buffer.unmap();
   return {buffer,count:tris.length,n};
 }
-export async function volumePlayback({device,mobile},packed,upper,sources,boil){
+export async function volumePlayback({device,mobile},packed,upper,sources,boil,infeed){
   if(!packed||!upper||!sources||!boil)return blankWaterfall(device);
-  const [content,source,origins,stream]=await Promise.all([packed,upper,sources,boil].map(inflate));
+  const [content,source,origins,stream,inletBytes]=await Promise.all([packed,upper,sources,boil,infeed].map(inflate));
   const pool=decodeFlip(content,origins),head=decodeHead(source),roll=decodeRoll(stream);
   const {xMin,zMin,xMax,zMax,width,height,dx,dz,particleSeparation}=pool;
   if(head.impactWidth!==width||head.impactHeight!==height||head.duration!==pool.duration||
@@ -45,6 +46,10 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil){
      Math.hypot(roll.xMin-xMin,roll.zMin-zMin,roll.dx-dx,roll.dz-dz)>.00002)
     throw Error('翻涌流场的范围或时间不同步');
   const mesh=rollerMesh(device,width,height,mobile?2:3);
+  const reach=decodeIntake(inletBytes);
+  if(Math.abs(reach.duration-pool.duration)>1e-6)
+    throw Error('上游入流与瀑布时钟不一致');
+  const inlet=loadInlet(device,mobile,reach);
   const maxParticles=pool.maxParticles+head.maxParticles;
   const sequence={...pool,maxParticles};
   const B=GPUBufferUsage,T=GPUTextureUsage;
@@ -66,7 +71,7 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil){
   const upperData=array(shape.byteLength),loads=array(incoming.byteLength);
   const params=device.createBuffer({size:96,usage:B.UNIFORM|B.COPY_DST});
   const rect=new Float32Array([xMin,zMin,1/(xMax-xMin),1/(zMax-zMin)]);
-  const data=new Float32Array([...rect,width,height,dx,dz,1,particleSeparation,0,0,0,0,1,1,head.xMin,head.yMin,1/(head.xMax-head.xMin),1/(head.yMax-head.yMin),mesh.n,0,0,0]);
+  const data=new Float32Array([...rect,width,height,dx,dz,1,particleSeparation,0,0,0,0,1,1,head.xMin,head.yMin,1/(head.xMax-head.xMin),1/(head.yMax-head.yMin),mesh.n,inlet.nx,inlet.ny,inlet.mesh.n]);
   device.pushErrorScope('validation');
   const module=device.createShaderModule({code:rebuild,label:'Free surface reconstruction'});
   const prepare=device.createComputePipeline({layout:'auto',compute:{module,entryPoint:'recover'}});
@@ -114,10 +119,13 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil){
   }
   function update(enc,cam,t){
     const clip=splat.box(cam);
-    if(t!==time||visible!==!!clip){
-      visible=!!clip;
+    const upper=splat.box(cam,true);
+    const mask=(clip?1:0)|(upper?2:0);
+    if(t!==time||visible!==mask){
+      visible=mask;
       bottom=pool.sample(t,frame,clip?points:null,ids,fx);
       roll.sample(t,bursts);
+      inlet.step(t);
       crest=0;
       for(let i=0;i<frame.length;i+=4){
         // Field, surface film, air parcels and the shallow solver use
@@ -129,8 +137,8 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil){
         frame[i+3]=Math.min(1.,frame[i+3]+.296*bursts[i+3]);
         if(frame[i]>crest)crest=frame[i];
       }
-      const spume=head.sample(t,contour,flow,incoming,clip?headDrops:null,headIds);
-      if(clip){
+      const spume=head.sample(t,contour,flow,incoming,upper?headDrops:null,headIds);
+      if(upper){
         points.set(headDrops.subarray(0,spume*8),bottom*8);
         ids.set(headIds.subarray(0,spume),bottom);
         for(let j=0;j<spume;j++){
@@ -138,6 +146,8 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil){
           fx[idx]=6;fx[idx+1]=Math.sqrt(Math.max(0,4.4-headDrops[8*j+1])*.20387);
           fx[idx+2]=.964;fx[idx+3]=Math.min(1,Math.abs(headDrops[8*j+5])*.115);
         }
+      }
+      if(clip){
         fronts.advance(t,frame,incoming,bursts);
         emitter.advance(t,frame,incoming,points,fx,ids,bottom);
       }
@@ -163,7 +173,7 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil){
     sample.dispatchWorkgroups(Math.ceil(Math.max(width,head.width)/8),Math.ceil(Math.max(height,head.height)/8));sample.end();
     if(data[10])splat.render(enc,bottom,cam);
   }
-  return {update,heightAt,grid,normal,column,strike,params,particles,roll,rise,mesh,sheets:fronts.buffer,seeds,events,packets:emitter.buffer,rect,ready:true,
+  return {update,heightAt,inlet,grid,normal,column,strike,params,particles,roll,rise,mesh,sheets:fronts.buffer,seeds,events,packets:emitter.buffer,rect,ready:true,
     cols:(width-1)*mesh.n,rows:(height-1)*mesh.n,layers:splat.layers,mass:splat.mass,sequence,emitter,head,
     get amount(){return amount},get window(){return data.slice(12)},get bottom(){return bottom},
     get status(){return {time,crest,duration:sequence.duration,amount,bottom,jet:amount-bottom,...emitter.info}}};
@@ -252,6 +262,36 @@ function whitecaps(device,F){
   }
   return {buffer,advance};
 }
+// Upstream and downstream solvers use the same time in seconds.
+// Centreline, bed and mean elevation are immutable. Only the active
+// surface (height, velocity X/Z and whitewater fraction) is transferred.
+function loadInlet(device,mobile,reach){
+  const {width:nx,height:ny,stations,path,bed,mean}=reach;
+  if(nx<2||ny<2||stations.length!==4*ny||path.length!==4*ny||
+     bed.length!==nx*ny||mean.length!==nx*ny)throw Error('上游网格数据不完整');
+  const mesh=rollerMesh(device,nx,ny,mobile?2:3);
+  const k=2*ny+nx*ny;
+  const constant=new Float32Array(k*4);
+  for(let i=0;i<ny;i++){
+    constant.set(stations.subarray(i*4,i*4+4),8*i);
+    constant.set(path.subarray(i*4,i*4+4),8*i+4);
+  }
+  for(let i=0;i<nx*ny;i++){
+    const j=(2*ny+i)*4;
+    constant[j]=bed[i];constant[j+1]=mean[i];
+    constant[j+2]=Math.max(.0,mean[i]-bed[i]);
+  }
+  const packet=new Float32Array(nx*ny*4);
+  const field=device.createBuffer({label:'Headwater hydraulic section',
+      size:constant.byteLength+packet.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+  device.queue.writeBuffer(field,0,constant);
+  const step=t=>{
+    reach.sample(t,packet);
+    device.queue.writeBuffer(field,constant.byteLength,packet);
+  };
+  return {step,mesh,field,nx,ny};
+}
+
 const rebuild=/* wgsl */ `// Filter the reconstructed column heights in metres. Concentrate rip
 // energy at the curvature of the interface and at changes in velocity.
 struct Domain {
@@ -415,12 +455,12 @@ function skinSurface(device,mobile,particles,params,field,rise){
   const group=device.createBindGroup({layout,
     entries:[camera,params,particles,rise].map((buffer,binding)=>({binding,resource:{buffer}}))});
   const raw=new Float32Array(20);
-  function box(cam){
+  function box(cam,upper=false){
     const m=cam.vp;
     let x0=1,y0=1,x1=0,y1=0,clipped=0;
     for(let i=0;i<8;i++){
       const x=i&1?field.xMax+.216:field.xMin-.216;
-      const y=i&2?1.82:-1.42;
+      const y=upper?(i&2?4.92:-.21):(i&2?1.82:-1.42);
       const z=i&4?field.zMax+.216:field.zMin-.216;
       const w=m[3]*x+m[7]*y+m[11]*z+m[15];
       if(w<.035){clipped++;continue}
@@ -552,6 +592,14 @@ fn filmPoint(p:vec2f)->FilmPoint{
  let reference=dot(heights,vec3f(1.-k.x-k.y,k));
  return FilmPoint(position,n,reference);
 }
+// The outward current on the shallow shoulder opens the aerated layer.
+// Work in pool coordinates so the pockets stay anchored through a dive.
+fn aeratedShoulder(p:vec3f)->f32{
+ let q=p.xz-plunge;
+ let bank=smoothstep(.283,.719,q.x)*(1.-smoothstep(1.251,1.758,q.x));
+ let outer=smoothstep(.014,.376,q.y)*(1.-smoothstep(.898,1.295,q.y));
+ return bank*outer*(1.-smoothstep(.101,.282,p.y));
+}
 fn rollerColor(i:Roller)->vec4f{
  let p=i.p;
  let surf=unit3(cross(dpdy(p),dpdx(p)));
@@ -629,7 +677,23 @@ fn rollerColor(i:Roller)->vec4f{
  let lambert=.44+.56*sky;
  let scattering=(.397+.375*lambert+.142*cell.y+.071*slope)*vec3f(.271,.33,.346);
  let rim=mix(churn,scattering,.88*poured);
- return vec4f(airFog(rim,dist),mix(alpha,.881,.517*poured*wet));
+ let perforation=smoothstep(.177,.812,.47*cell.b+.286*map.r+.37*wind.b+.238*(wind.a-.5));
+ let fast=aeratedShoulder(p);
+ let leftFoam=smoothstep(.29,1.,plunge.x-p.x)*(1.-smoothstep(1.15,1.69,abs(p.x-plunge.x)));
+ let horizontal=.27+.73*smoothstep(.37,.97,n.y);
+ let mist=vec3f(.244,.369,.344)*(.43+.731*foam+.399*sky);
+ let shingle=leftFoam*smoothstep(.03,.614,p.z-plunge.y)*mix(.692,.53,clearance);
+ let eddy=mix(rim,mist,shingle*(.372+.772*perforation));
+ let foamWater=vec3f(.021,.134,.092)*(.77+.36*sky+.48*horizontal);
+ let islands=fast*(1.-perforation*perforation*.613);
+ let down=layer*(1.-smoothstep(.29,.814,abs(p.x-plunge.x+.068)));
+ let sheetFoam=vec3f(.253,.345,.337)*(.496+.511*sky+.472*foam+.32*perforation);
+ let spread=down*smoothstep(.076,.687,raised+.35*sea+.081*skim);
+ let clot=mix(eddy,sheetFoam,spread*(.219+.524*perforation));
+ let color=mix(clot,foamWater,.913*islands);
+ let opacity0=mix(alpha,.881,.517*poured*wet);
+ let coverage0=mix(opacity0,max(.616,opacity0),shingle*wet*perforation);
+ return vec4f(airFog(color,dist),mix(coverage0,.743*wet,.416*spread)*(1.-islands*.487));
 }
 @fragment fn fsRoller(i:Roller)->@location(0) vec4f{return rollerColor(i);}
 @fragment fn fsOverRoller(i:Roller)->@location(0) vec4f{
@@ -781,7 +845,7 @@ fn shadeJet(i:JetDrop)->vec4f{
 @fragment fn fsOverJet(i:JetDrop)->@location(0) vec4f{
   if(i.pos.z>=textureLoad(sceneDepth,vec2i(i.pos.xy),0)){discard;}
   let shade=shadeJet(i);
-  let sun=directSun(i.p);
+  let sun=directSun(i.p)*(1.-motionOcclusion(i.p));
   let uv=i.pos.xy/view.flags.yz;
   let surface=unproject(uv,textureLoad(sceneDepth,vec2i(i.pos.xy),0));
   let clear=smoothstep(.0,.022+.326*smoothstep(.09,.62,i.kind.x-2.64),distance(surface,i.p));
@@ -1110,6 +1174,8 @@ fn splashLight(i:Spindrift,sun:f32,fade:f32)->vec4f{
        alpha*=smoothstep(-.037,.061,P.y-inlet.x+.024)*saturate(inlet.w+.375);
     }else{alpha*=smoothstep(-.018,.038,P.y);}
  }
+ let wash=aeratedShoulder(P);
+ alpha*=1.-.74*wash;
  return vec4f(airFog(color,distanceZ),saturate(alpha*fade));
 }
 @fragment fn fsSpindrift(i:Spindrift)->@location(0) vec4f{
@@ -1123,8 +1189,179 @@ fn splashLight(i:Spindrift,sun:f32,fade:f32)->vec4f{
  let gap=length(i.p-z);
  let width=min(profiles[3].sea.w,max(.041,i.data.x*1.48));
  let soft=smoothstep(.0,width,gap);
- let sun=directSun(i.p)*motionOcclusion(i.p);
+ let sun=directSun(i.p)*(1.-motionOcclusion(i.p));
  let shade=splashLight(i,sun,soft);
  if(i.phase.z==5.){return dropOptics(i.pos.xy,i.p,i.uv,shade,.413);}
  return shade;
+}
+// The upper stream runs from high row indices towards row zero, the
+// measured release cross-section. Samples are in UE level metres.
+@group(0) @binding(19) var<storage,read> inletMap:array<vec4f>;
+struct Reach {
+  p:vec3f,
+  jet:vec4f,
+  track:vec4f
+}
+struct FeedVertex {
+  @builtin(position) pos:vec4f,
+  @location(0) p:vec3f,
+  @location(1) jet:vec4f,
+  @location(2) track:vec4f,
+  @location(3) uv:vec2f,
+}
+fn interpolateTop(ij:vec2u,f:vec2f,base:u32,cols:u32)->vec4f{
+  let i=base+ij.x+ij.y*cols;
+  let a=mix(inletMap[i],inletMap[i+1u],f.x);
+  let b=mix(inletMap[i+cols],inletMap[i+cols+1u],f.x);
+  return mix(a,b,f.y);
+}
+fn channelSurface(uv:vec2f)->Reach{
+  let size=vec2u(jetArea.tess.yz);
+  let index=clamp(uv,vec2f(.0),vec2f(1.))*vec2f(size-1u);
+  let low=min(vec2u(index),size-2u);
+  let f=index-vec2f(low);
+  let left=mix(inletMap[2u*low.y],inletMap[2u*low.y+2u],f.y);
+  let guide=mix(inletMap[2u*low.y+1u],inletMap[2u*low.y+3u],f.y);
+  let bed=interpolateTop(low,f,2u*size.y,size.x);
+  let water=interpolateTop(low,f,2u*size.y+size.x*size.y,size.x);
+  let dx=(uv.x-.5)*(left.y-left.x);
+  let t=view.eyeTime.w;
+  let end=1.-smoothstep(.005,.329,guide.x);
+  let phase=-t-guide.w;
+  let flow=water.yz;
+  let speed=length(flow);
+  let white=saturate(water.w);
+  let oriented=vec2f(uv.x*.89,phase*.89);
+  let cell=textureSampleLevel(aeration,waveSampler,oriented+vec2f(.02*sin(4.*phase),.014*dx),.22);
+  let surge=.014*(cell.g-.5)+.008*(cell.b-.5)+.006*cos(17.*dx+20.*phase)*sin(33.*phase+16.*dx);
+  let crest=lipNoise(.84*dx,phase);
+  let bank=smoothstep(.0,.09,min(uv.x,1.-uv.x));
+  let curl=sin(12.4*dx+phase*8.114+1.139*sin(5.7*dx+phase*9.321))*cos(24.14*dx-16.*phase);
+  let ripple=.012*curl+.008*sin(39.*phase+26.*dx)*sin(25.*dx-14.*phase);
+  let roll=(.82+.362*speed+.422*white)*surge+(.424+white*1.235)*ripple;
+  let y=water.x+bank*(roll+.47*end*crest)-.02*(1.-bank);
+  let x=mix(left.x,left.y,uv.x)+end*(.013*sin(16.1*phase+9.1*dx)+.005*cos(44.*phase+15.*dx));
+  let z=left.z+end*(.029*cos(dx*17.-1.13)+.046*sin(8.8*dx)+.015*sin(12.3*phase+13.21*dx));
+  return Reach(vec3f(x,y,z),vec4f(flow,white,max(.004,y-bed.x)),vec4f(guide.x,dx,guide.w,water.x-bed.y));
+}
+@vertex fn vsChannel(@builtin(vertex_index) v:u32)->FeedVertex{
+  let cols=1u+(u32(jetArea.tess.y)-1u)*u32(jetArea.tess.w);
+  let rows=1u+(u32(jetArea.tess.z)-1u)*u32(jetArea.tess.w);
+  let uv=vec2f(f32(v%cols),f32(v/cols))/vec2f(f32(cols-1u),f32(rows-1u));
+  let a=channelSurface(uv);
+  return FeedVertex(view.vp*vec4f(a.p,1.),a.p,a.jet,a.track,uv);
+}
+struct ReachSurface {
+  n:vec3f, eye:vec3f, froth:f32, shine:f32, alpha:f32, dist:f32, noise:f32
+}
+fn reachDetail(i:FeedVertex)->ReachSurface{
+  let deltaX=dpdx(i.p);
+  let deltaY=dpdy(i.p);
+  let normal=unit3(cross(deltaY,deltaX));
+  let baseN=select(-normal,normal,normal.y>.0);
+  let foot=max(.0001,min(length(deltaX),length(deltaY)));
+  let phase=-i.track.z-view.eyeTime.w;
+  let drift=i.jet.xy;
+  let edge=min(1.-i.uv.x,i.uv.x);
+  let speed=length(drift);
+  let a=i.jet.z;
+  let bank=1.-smoothstep(.026,.193,edge);
+  let quick=1.-smoothstep(.0,.241,i.track.x);
+  let lod=clamp(log2(foot*512.),.0,6.);
+  let t=view.eyeTime.w;
+  let wave=detailWave(i.p.xz,t,foot,drift);
+  let bubbles=foamNSH(i.p.xz,drift,t,foot,0u);
+  let here=vec2f(i.uv.x*.948,phase*.832);
+  let wake=textureSampleLevel(aeration,waveSampler,here+wave.xy*.164,lod);
+  let streak=vec2f(i.uv.x*1.871+.066*wake.r,phase*.89+.087*wake.b);
+  let comb=waterTile(vec2f(1024.,1024.),512.,streak,lod);
+  let curl=waterTile(vec2f(1536.,1024.),512.,streak*vec2f(1.24,.713)+vec2f(.23,.17),lod);
+  let flicker=.43*bubbles.z+.31*comb.r+.24*wake.b+.18*curl.b;
+  let shear=saturate(.527*a+.134*bank+.038*speed+.105*saturate(29.*abs(i.track.w))+.24*saturate(dot(baseN.xz,baseN.xz)));
+  let seed=flicker+.051*(wave.w-.39)+.051*(wake.g-.5);
+  let foam=smoothstep(.612,.917,.828*seed+.662*shear+.12*(wake.b-.423));
+  let film=(1.-.524*quick)*smoothstep(.15,.472,a+.019*bank+.11*(wake.g-.5));
+  let tails=smoothstep(.068,.213,a)*smoothstep(.367,.739,seed+.26*wake.g);
+  let lace=smoothstep(.174,.537,.43*seed+.21*comb.r+.39*wake.g);
+  let white=saturate(foam*(.59+.391*bubbles.w)+film*(.167+.578*lace)+.161*tails);
+  let ripples=wave.xy*.71+.298*bubbles.xy+.421*(curl.xy-.5)+.207*(wake.rg-.5);
+  let slope=ripples*(.47+.28*speed+.52*shear);
+  let N=unit3(baseN+vec3f(slope.x,.09,-slope.y));
+  let vector=view.eyeTime.xyz-i.p;
+  let V=unit3(vector);
+  let facing=saturate(abs(dot(V,N)));
+  let F=.0204+.9796*pow(1.-facing,4.8);
+  let alpha=smoothstep(.0003,.0093,edge)*smoothstep(.002,.033,i.jet.w);
+  return ReachSurface(N,V,white,F,alpha,length(vector),seed);
+}
+fn brookSky(r:vec3f,n:f32)->vec3f{
+  let sky=smoothstep(.257,.924,r.y);
+  let opening=smoothstep(.6,.979,dot(r,view.sunDir.xyz));
+  return mix(vec3f(.012,.026,.017),vec3f(.383,.55,.66),sky)*(.73+.71*n)*(1.+1.7*opening);
+}
+fn streamRay(p:vec3f,r:vec3f,n:f32)->vec3f{
+  let sky=brookSky(r,n);
+  var stepLength=.041;
+  var prev=.021;
+  for(var k=0;k<12;k++){
+    let proj=view.vp*vec4f(p+r*stepLength,1.);
+    let uv=imageUV(proj);
+    if(proj.w<.006||any(uv<vec2f(.001))||any(uv>vec2f(.999))){break;}
+    let h=depthAt(uv);
+    if(h<proj.z/proj.w&&h<.999998){
+      var front=prev;
+      var back=stepLength;
+      for(var w=0;w<3;w++){
+        let next=(front+back)*.5;
+        let clip=view.vp*vec4f(p+r*next,1.);
+        if(depthAt(imageUV(clip))<clip.z/clip.w){back=next;}else{front=next;}
+      }
+      let q=p+r*back;
+      let pos=imageUV(view.vp*vec4f(q,1.));
+      let hit=unproject(pos,depthAt(pos));
+      let trust=(1.-smoothstep(.041,.146+.13*back,distance(q,hit)))*smoothstep(-.023,.083,hit.y-p.y);
+      let bound=min(pos,1.-pos);
+      let window=smoothstep(.004,.068,min(bound.x,bound.y));
+      return mix(sky,riverSample(pos,back),trust*window);
+    }
+    prev=stepLength;
+    stepLength=1.398*stepLength+.017;
+  }
+  return sky;
+}
+fn streamFilm(i:FeedVertex,k:ReachSurface,bed:vec3f,environment:vec3f,path:f32,lit:f32)->vec4f{
+  let layer=profiles[0];
+  let through=exp(-(fluxAbsorb(layer,path)*.92+vec3f(2.81,1.744,2.54))*path);
+  let body=mix(vec3f(.012,.024,.016),bed,through)*(.897+.239*k.noise);
+  let glint=pow(saturate(dot(k.n,unit3(k.eye+view.sunDir.xyz))),208.)*.946*lit;
+  let fresnel=mix(k.shine,.18,.051);
+  let tint=mix(body,environment,fresnel)+vec3f(1.,.989,.816)*glint;
+  let volume=vec3f(.406,.512,.542)*(.718+.37*lit)*(.58+.74*k.noise);
+  let gloss=mix(tint,volume,k.froth);
+  return vec4f(airFog(gloss,k.dist),k.alpha);
+}
+@fragment fn fsChannel(i:FeedVertex)->@location(0) vec4f{
+  let k=reachDetail(i);
+  if(k.alpha<.018){discard;}
+  let env=brookSky(reflect(-k.eye,k.n),k.noise);
+  return streamFilm(i,k,vec3f(.046,.058,.036),env,i.jet.w*1.25,.21);
+}
+@fragment fn fsFreeChannel(i:FeedVertex)->@location(0) vec4f{
+  let k=reachDetail(i);
+  let xy=vec2i(i.pos.xy);
+  let z=textureLoad(sceneDepth,xy,0);
+  if(k.alpha<.018||i.pos.z>z){discard;}
+  let uv=i.pos.xy/vec2f(textureDimensions(sceneDepth));
+  let back=unproject(uv,z);
+  let dir=refract(-k.eye,k.n,.75038);
+  let bottom=clamp(i.jet.w/max(.164,-dir.y),.024,.668);
+  let path=min(distance(i.p,back),bottom);
+  let offset=imageUV(view.vp*vec4f(i.p+dir*path,1.));
+  let moved=safeOffset(uv,offset);
+  let test=unproject(moved,depthAt(moved));
+  let visible=smoothstep(-.019,.055,i.p.y-test.y)*(1.-smoothstep(.366,1.098,distance(test,i.p)));
+  let bed=mix(vec3f(.027,.049,.028),riverSample(moved,path),visible);
+  let r=reflect(-k.eye,k.n);
+  let env=streamRay(i.p+.005*k.n,r,k.noise);
+  return streamFilm(i,k,bed,env,path,directSun(i.p));
 }`;
