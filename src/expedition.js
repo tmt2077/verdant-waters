@@ -4,7 +4,8 @@ import {createSprayRenderer} from './splatter.js';
 import {solveWater} from './hydro.js';
 import {lightVolume} from './suntrace.js';
 import {renderLife} from './riverlife.js';
-import {createOuting} from './angler.js';
+import {createOuting,strains} from './angler.js';
+import {creelBook,showCreel} from './creel-book.js';
 import {valid} from './flow.js';
 import {graphics} from './field.js';
 import {surveyGeometry} from './scanstream.js';
@@ -13,16 +14,14 @@ const changeText=(el,s)=>{if(el.textContent!==s)el.textContent=s};
 const show=(el,yes)=>{if(el.hidden===!!yes)el.hidden=!yes};
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 
-export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read,applyGain,coarse,sfx}){
+export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read,applyGain,coarse,sfx,pauseCreel=()=>{}}){
   const worlds={},trace={},fluid={},jobs={};
   const surface=$('waterInput'),hudFish=$('fishing'),button=$('retrieve'),guide=$('guide');
   const name=button.querySelector('span');
   const world=()=>worlds[scene()];
   let promise,playing=false,tracking=null,blockedAt=0,mode='',gain=1.32;
-  const records={count:0,largest:0,types:0};
+  const panel=$('creel'),keep=$('keep'),book=creelBook(),records=book.totals;
   try{
-    const last=JSON.parse(localStorage.getItem('waters-koi-record')||'{}');
-    for(const k in records)if(Number.isSafeInteger(last[k])&&last[k]>0)records[k]=last[k];
     gain=clamp(+localStorage.getItem('waters-reflection')||gain,1,1.85);
   }catch{}
   function lighting(){
@@ -35,11 +34,8 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
     try{localStorage.setItem('waters-reflection',String(gain))}catch{}
   };
   function emit(type,detail,point){
-    if(type==='land'){
-      records.count++;records.largest=Math.max(detail.cm,records.largest);
-      records.types|=1<<detail.breed;
-      try{localStorage.setItem('waters-koi-record',JSON.stringify(records))}catch{}
-    }
+    if(type==='land')book.land(detail);
+    if(type==='keep'){book.keep(detail,scene());return}
     sfx.cue(type,detail,point);
   }
   const label=(b,txt,code,pressed)=>{
@@ -96,6 +92,12 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
         help=h.kg.toFixed(2)+' kg　累计 '+records.count+' 尾　最长 '+records.largest+' cm';
         action='放生';break;
       }
+      case 'keeping':
+        title='放入鱼篓';help=v.catchData.name+'锦鲤　'+v.catchData.cm+' cm';
+        action='收鱼中';enabled=false;break;
+      case 'kept':
+        title='已放入鱼篓';help=book.temporary?'存储空间不足，仅本次保留':'在鱼篓中查看记录';
+        action='收鱼完成';enabled=false;break;
       case 'drop':case 'released':title='放回水中';help='锦鲤游回了鱼群';action='放生中';enabled=false;break;
       case 'lost':
         title=v.slip==='late'?'错过咬钩时机':v.slip==='early'?'提竿早了':'鱼线断了';
@@ -104,18 +106,20 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
     }
     if(hudFish.dataset.phase!==st)hudFish.dataset.phase=st;
     hudFish.classList.toggle('warning',danger);
+    show(keep,st==='net');
     show($('fightMeters'),st==='fight');show($('instruction'),!!help);
     changeText($('cue'),title);changeText($('instruction'),help);changeText(name,action);
     if(button.disabled===enabled)button.disabled=!enabled;
   }
   function end(forget=false){
+    if(panel.open)panel.close();
     if(world()){
       if(forget)world().reset();else world().leave();
     }
     tracking=null;layout();
   }
   function toggle(kind){
-    if(!ready()||!world()||guide.open)return;
+    if(!ready()||!world()||guide.open||panel.open)return;
     stop();tracking=null;
     const from=world().status;
     world().toggle(kind,camera());
@@ -124,9 +128,25 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
     if(playing)surface.focus({preventScroll:true});else focus();
   }
   function action(down){
-    const w=world();if(!w?.fishing||guide.open)return;
+    const w=world();if(!w?.fishing||guide.open||panel.open)return;
     w.use(down);update();if(down)reveal();
   }
+  function saveCatch(){
+    if(!world()?.fishing||world().phase!=='net'||guide.open||panel.open)return;
+    tracking=null;world().keep();update();reveal();
+    surface.focus({preventScroll:true});
+  }
+  function viewCreel(){
+    if(panel.open){panel.close();return}
+    if(!ready()||guide.open)return;
+    stop();tracking=null;sfx.reel(false);
+    pauseCreel(true);showCreel(book,strains);reveal();
+  }
+  keep.onclick=saveCatch;
+  $('basket').onclick=viewCreel;
+  panel.onclose=()=>{pauseCreel(false);focus();reveal()};
+  panel.onclick=e=>{if(e.target===panel)panel.close()};
+  panel.querySelector('.close').onclick=()=>panel.close();
   $('board').onclick=()=>toggle('boat');
   $('angling').onclick=()=>toggle('fish');
   $('bow').onclick=()=>toggle('view');
@@ -163,6 +183,12 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
   surface.onwheel=e=>{e.preventDefault();world().zoomIn(clamp(e.deltaY*.007,-.62,.62))};
   function hotkey(code,down,repeat=false){
     if(!world()||!ready()||guide.open)return false;
+    if(code==='KeyI'){if(down&&!repeat)viewCreel();return true}
+    if(panel.open)return false;
+    if(code==='KeyK'&&world().phase==='net'){
+      if(down&&!repeat)saveCatch();
+      return true;
+    }
     const fn={KeyB:'boat',KeyJ:'fish',KeyV:'view'}[code];
     if(fn){
       if(down&&!repeat)toggle(fn);

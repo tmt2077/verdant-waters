@@ -187,7 +187,9 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
 // Resolve the opaque depth first. Only the visible surface needs the
 // wet material shading. Procedural moss holes stay in the colour pass.
 @fragment fn rockDepth(v:VOut) {
-  if(mat.kind==9.0){discard;}
+  // The two moss meshes cut holes in the colour pass. Let the
+  // underlying bank contribute its depth under those holes.
+  if(mat.kind==9.||mat.kind==10.){discard;}
   if(f.screen.z>.5 && select(v.pos.y>.025,v.pos.y<-.025,f.eye.y<0.)){discard;}
 }
 @fragment fn leafDepth(v:VOut) {

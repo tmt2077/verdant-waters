@@ -25,6 +25,7 @@
 <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
 <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
 <symbol id="i-boating" viewBox="0 0 24 24"><path d="M2 11q3 6 10 6t10-6l-9 2H7l-5-2Zm3 9q2-2 4 0t4 0 4 0 4 0M8 5l7 10m-5-8L7 3 5 4l3 4Z"/></symbol>
+<symbol id="i-basket" viewBox="0 0 24 24"><path d="M8 7c0-6 8-6 8 0M5.5 7h13l2 7-1.7 5.9a1.6 1.6 0 0 1-1.6 1.1H6.8a1.6 1.6 0 0 1-1.6-1.1L3.5 14zM5 11h14M4 16h16m-10.8-5-.5 5 .7 4.5m5.4-9.5.5 5-.7 4.5"/></symbol>
 <symbol id="i-angler" viewBox="0 0 24 24"><circle cx="11.5" cy="4.5" r="2"/><path d="M11.5 6.5V16a5 5 0 0 0 10 0v-5l-3.7 3.7M2 7l5 1-5 6m.5-2L7 9"/></symbol>
 <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.1 12Q12-4 21.9 12 12 28 2.1 12Z"/><circle cx="12" cy="12" r="3.1"/></symbol>
 <symbol id="i-carp" viewBox="0 0 24 24"><path d="M2 12q6-8 13-3l7 7V8l-6 6q-7 6-14-2ZM9 6.8l4-2 .4 3.7M10 9q-3 3 0 6M6.3 11.5l.2-.1"/></symbol>
@@ -58,6 +59,7 @@
     <div id="activities" class="glass" aria-label="水上活动">
       <button id="board" aria-pressed="false" title="乘船 (B)"><svg><use href="#i-boating"/></svg><span>乘船</span></button>
       <button id="angling" aria-pressed="false" title="钓鱼 (J)"><svg><use href="#i-angler"/></svg><span>钓鱼</span></button>
+      <button id="basket" title="查看鱼篓 (I)" aria-label="查看鱼篓" aria-haspopup="dialog" aria-controls="creel"><svg><use href="#i-basket"/></svg><span>鱼篓</span></button>
       <button id="bow" hidden title="切换船上视角 (V)"><svg><use href="#i-eye"/></svg><span>船头</span></button>
     </div>
     <div id="captain" class="glass" hidden></div>
@@ -69,6 +71,7 @@
           <div><label>收线</label><i><b id="reeled"></b></i></div>
         </div>
       </div>
+      <button id="keep" hidden title="放入鱼篓 (K)"><svg><use href="#i-basket"/></svg>放入鱼篓</button>
       <button id="retrieve"><svg><use href="#i-carp"/></svg><span>抛竿</span></button>
     </div>
     <div class="tip glass" aria-hidden="true">
@@ -80,6 +83,14 @@
   </div>
   <button id="unhide" title="显示控件 (H)" hidden>显示控件</button>
   <div id="warn" role="alert" hidden><h2>暂时无法进入</h2><p></p><button class="glass" id="retry">重试</button></div>
+  <dialog id="creel" aria-labelledby="creelTitle">
+    <button class="close" title="关闭" aria-label="关闭" autofocus><svg><use href="#i-close"/></svg></button>
+    <h2 id="creelTitle">鱼篓</h2>
+    <p id="creelStats"></p>
+    <ol id="catchList"></ol>
+    <button id="older" hidden>更早的记录</button>
+    <p id="creelStatus"></p>
+  </dialog>
   <dialog id="guide">
     <button class="close" title="关闭" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
     <h2>沿水而行</h2>
@@ -90,12 +101,13 @@
       <dt id="liftTitle">上升 / 下潜</dt><dd id="liftTip">空格 / Shift</dd>
       <dt id="extra">拉近 / 拉远</dt><dd id="how">鼠标滚轮</dd>
       <dt>乘船 / 钓鱼</dt><dd id="gamesTip">B / J · V 切换船上视角</dd>
+      <dt>查看鱼篓</dt><dd id="basketTip">I</dd>
       <dt>自动漫游 / 复位</dt><dd id="tourTip">P / R</dd>
       <dt>切换场景</dt><dd id="switchTip">1 / 2</dd>
       <dt>环境声 / 全屏</dt><dd id="audioTip">M / F</dd>
       <dt>隐藏或显示界面</dt><dd id="hideTip">H</dd>
     </dl>
-    <p class="playHelp" id="castTip">乘船时 W / S 前进后退，A / D 掌舵。钓鱼时拖动瞄准，按空格抛竿、咬钩后再按提竿，按住收线，张力过高时松开。</p>
+    <p class="playHelp" id="castTip">乘船时 W / S 前进后退，A / D 掌舵。钓鱼时拖动瞄准，按空格抛竿、咬钩后再按提竿，按住收线，张力过高时松开。起网后按 K 放入鱼篓，按空格放生。</p>
     <div id="quality"><span>画质</span><div><button data-q="1">流畅</button><button data-q="2" aria-pressed="true">精细</button><button data-q="3">极致</button></div></div>
     <label class="tune-light" for="trace">混合光追 <small>间接光 · 湿面反射 · 接触阴影</small><input type="checkbox" id="trace" checked></label>
     <label class="tune-light" for="reflectivity">水面反射<input type="range" min="100" max="185" step="1" id="reflectivity" value="132"><output id="gain">132%</output></label>

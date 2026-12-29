@@ -353,51 +353,7 @@ export function skiff(){
     const a=j*2.389,d=add(add(end,X,.003*cos(a)),Y,.002*sin(a));
     g.pole(end,add(d,axis,.012+.003*j),.0027,5,.00078);
   }
-  // Willow creel. The ribs and horizontal reed tapes alternately pass
-  // over and under one another. An oiled strap closes a boarded oval lid.
-  const bucket=[-.07,.259,-.741];
-  function basket(u,t,lift=0){
-    const d=TAU*u+.0061*sin(6.34*t+4.*TAU*u);
-    const a=.154-.043*t+.019*sin(t*PI);
-    const b=.097-.029*t+.013*sin(t*PI);
-    const w=.0011*sin(5.*d+2.81*t)+.00076*sin(3.*d-.931*t);
-    return add(bucket,[(a+lift+w)*cos(d),.166*t+.0013*cos(4.*d+.79*t),(b+lift+w)*sin(d)]);
-  }
-  g.material(5);
-  g.patch(46,6,(u,t)=>basket(u,t,-.0061),undefined,true);
-  const staves=42,rows=19;
-  for(let i=0;i<staves;i++){
-    g.material(24,1.163*i+4.07);
-    g.patch(1,rows*2,(u,t)=>basket((i+(u-.5)*.628)/staves,t,
-        .0023*cos(PI*(t*rows-.5+i))+.00071), (u,v)=>[v*.22,u]);
-  }
-  for(let i=0;i<rows;i++){
-    g.material(24,.73+i*2.41);
-    g.patch(staves*2,1,(u,t)=>basket(u,(i+.069+.856*t)/rows,
-        -.00274*cos(PI*(u*staves+i))+.001),(u,t)=>[u*.791,t],true);
-  }
-  for(const k of [.017,.494,.977]){
-    g.material(6,8.71);g.tube(t=>basket(t,k,.0046),k===.494?.0038:.0061,6,38);
-  }
-  const lid=add(bucket,[0,.169,0]);
-  g.material(24,27.3);g.ball(lid,[.112,.017,.069],36,7);
-  for(let j=-5;j<=5;j++){
-    const z=j*.01142;
-    const width=.221*sqrt(1.-(z/.071)**2);
-    g.material(24,j+7.67);
-    panel(add(lid,[0,.0182-.01*(j/5)**2,z]),width,.0068,.01081,4);
-  }
-  g.material(24,117.);
-  mould(t=>add(lid,[.104*cos(t*PI),.006+.081*sin(t*PI),.002]),.0087,.0176,21,8,Z);
-  for(const side of sides)fastener(basket(side===1?0:.5,.94,.0039),[side,0,0],.009,.19);
-  const clasp=spline([[0,.018,.046],[0,.014,.065],[0,.001,.074],[0,-.021,.084],[0,-.046,.09],[0,-.061,.094]]);
-  g.material(24,101.);
-  mould(t=>add(lid,clasp(t)),.0056,.0241,12,8,X);
-  fastener(add(lid,[0,-.042,.094]),[0,0,1],.0074,.1,true);
-  const border=add(lid,[0,-.029,.09]);
-  g.material(4,.417);
-  g.tube(t=>add(border,[.021*bend(cos(TAU*t)),.012*bend(sin(TAU*t)),0]),.0022,5,17,Z);
-  // Rolled waxed canvas beside the creel. Two leather keepers compress the
+  // Rolled waxed canvas on the aft thwart. Two leather keepers compress the
   // cloth. The visible ends follow the rolled hem rather than flat discs.
   const toolCentre=[.195,.299,-.729];
   const tool=(x,y,z)=>add(toolCentre,[x*.99321-z*.11636,y,z*.99321+x*.11636]);
@@ -859,6 +815,125 @@ export function landingNet(){
       p[1]+=.00136*k*cos((q+i)*PI);
       return p;
     },.00153,4,2*j+2);
+  }
+  return g.finish();
+}
+
+// Long, flooded bamboo creel. A stiff cane forms each rib and a thin tape
+// crosses alternately inside and outside it. The continuous dark lining
+// receives a fish below the waterline. Joint 1 is the opening lid and
+// joint -1 the boat lashings that stay behind when fishing ashore.
+export function bambooCreel(){
+  const g=new Form(),H=.732,staves=46,rows=47;
+  const profile=[[0,.14,.161],[.088,.17,.196],[.252,.198,.226],
+    [.59,.194,.228],[.76,.189,.213],[.905,.151,.174],[1,.151,.174]];
+  const rim=(u,t,h=0)=>{
+    const a=TAU*u+.007*cos(TAU*u*3+4.8*t)*sin(PI*t);
+    const w=h+(.0017*cos(5*a+t*5.7)+.00074*sin(8*a-3.41*t))*(1.-t**5);
+    return [(curve(profile,t,1)+w)*cos(a),H*t+.0015*sin(3*a+3.1*t)*sin(t*PI),
+      (curve(profile,t,2)+w)*sin(a)];
+  };
+  // A single layer of finer, unlit strips is visible through the gaps.
+  g.material(31);
+  g.patch(42,18,(u,t)=>rim(u,.998*t,-.0067),undefined,true);
+  for(let j=0;j<7;j++){
+    g.material(j%2?30:29,81.16+j);
+    const h=.993-.018*j;
+    g.patch(46,1,(u,t)=>rim(u,h-.0176*t,-.0085-.00073*sin(PI*u*46)),
+      (u,t)=>[u*.931,t],true);
+  }
+  g.material(31);
+  g.patch(42,1,(u,t)=>mix([0,.001,0],rim(u,0),t),undefined,true);
+  for(let i=0;i<staves;i++){
+    const width=.613+.082*cos(2.31*i);
+    g.material(29,1.773*i+1.17);
+    g.patch(1,rows*2,(u,t)=>rim((i+(u-.5)*width)/staves,t,
+      .0031*cos(PI*(t*rows-.5+i))+.0012*sin(PI*u)),(u,v)=>[v*.768,u]);
+  }
+  for(let i=0;i<rows;i++){
+    g.material(30,3.71*i+.819);
+    g.patch(staves*2,1,(u,t)=>rim(u,(i+.062+.872*t)/rows,
+      -.0034*cos(PI*(u*staves+i))+.0013*sin(PI*t)),(u,t)=>[u*1.173,t],true);
+  }
+  // Double hoops of lashed split cane, tightened with black waxed twine.
+  for(const h of [.024,.29,.781,.956,1]){
+    const w=h===1?.0086:.0051;
+    g.material(h===.781?32:30,17*h);
+    g.tube(t=>rim(t,h,.0034),w,8,48);
+    if(h===1||h===.024)g.tube(t=>rim(t,h-.016,.0036),w*.641,6,48);
+    if(h===.29)continue;
+    for(let i=0;i<16;i++){
+      const u=(i+.19)/16;
+      g.material(i%4?32:29,11.7*i+h);
+      g.tube(t=>rim(u+.008*(t-.5),h+(w+.0021)*sin(t*TAU)/H,
+        .0034+(w+.0019)*cos(t*TAU)),.00227,4,10,X);
+    }
+  }
+  // Two shoulder spars, a leather keeper and a broad bronze hinge pin.
+  for(const side of [-1,1]){
+    g.material(32,81+side);
+    const u=side*.185;
+    g.tube(t=>rim(u,.196+.771*t,.0113),.0041,6,23);
+    g.tube(t=>rim(u,.783+.117*t,.009+.038*sin(t*PI)),.0057,7,16);
+    g.material(28);g.ball(rim(u,.792,.014),.0063,9,5);
+    g.pole([.154,.742,side*.038],[.154,.742,side*.089],.0061,8);
+    g.pole([.14,.705,side*.062],[.154,.742,side*.062],.0052,8);
+  }
+  g.joint=1;
+  const lid=(x,z)=>[.15*x,.744+.016*(1-x*x-z*z),.174*z];
+  g.material(31);
+  // Fine reeds on the inner face show their own undulating crossings.
+  for(let j=-7;j<=7;j++){
+    g.material(29,8.133*j-1.32);
+    g.patch(14,1,(s,t)=>{
+      const z=(j+.952*(t-.5))/7.53;
+      const x=(s*2-1)*sqrt(1-z*z);
+      return add(lid(x,z),Y,-.0047+.0017*sin(PI*(7*x+j)));
+    },(s,t)=>[s*.3,t]);
+  }
+  for(const side of [-1,1]){
+    g.material(30,side-.831);
+    g.tube(t=>add(lid(.74*(2*t-1),side*.623),Y,-.009),.0058,6,18);
+  }
+  g.material(32);
+  g.tube(t=>add(lid(.91*(2*t-1),0),Y,-.009),.0056,6,20);
+  for(let j=-10;j<=10;j++){
+    g.material(j%3===2?29:30,12.59+j);
+    g.patch(18,2,(s,t)=>{
+      const z=(j+.918*(t-.5))/10.58;
+      const x=(s*2.-1)*sqrt(1.-z*z);
+      return add(lid(x,z),Y,.0015*sin(PI*t)+.0019*cos(PI*(6.*x+j)));
+    },(s,t)=>[s*.302,t]);
+  }
+  for(let j=-5;j<=5;j++){
+    const x=j/6;
+    g.material(29,71-j);
+    g.patch(2,38,(s,t)=>{
+      const z=(2*t-1)*sqrt(1-x*x);
+      return add(lid(x+.033*(s-.5),z),Y,.0019*sin(PI*s)-.0021*cos(PI*(z*10.58+j)));
+    },(s,t)=>[t*.344,s]);
+  }
+  g.material(29,31.6);
+  g.tube(t=>lid(cos(t*TAU),sin(t*TAU)),.0073,8,51);
+  g.tube(t=>add(lid(-.44+.94*t,0),Y,.061*sin(t*PI)),.0071,8,23,Z);
+  for(const s of [-1,1]){
+    g.material(28);
+    g.ball(lid(s*.451,0),[.0115,.006,.0098],9,5);
+  }
+  g.material(32);
+  g.tube(t=>[-.137-.034*t,.747-.018*t*t,0],.006,7,5);
+  g.joint=-1;
+  // Gunwale ties wrap the roll of the hull and return to the pot rim.
+  for(const s of [-1,1]){
+    const x=s<0?-.192:-.264,z=s*.151;
+    const anchor=[x,.642+.016*s,z];
+    const curveIn=[rim(.5-s*.138,.94,.011),[x-.024,.676,z*.97],add(anchor,[-.036,.008,0]),
+      add(anchor,[-.041,-.047,0]),add(anchor,[-.016,-.062,0]),add(anchor,[.027,-.019,0]),
+      rim(.5-s*.146,.78,.022)];
+    const mapped=curveIn.map((p,j)=>[j/(curveIn.length-1),...p]);
+    g.material(32);
+    g.tube(t=>[curve(mapped,t,1),curve(mapped,t,2),curve(mapped,t,3)],.0066,7,22,Z);
+    g.tube(t=>add(curveIn[1],[.012*sin(6*PI*t),.013*cos(6*PI*t),.024*(t-.5)]),.0043,6,24,Z);
   }
   return g.finish();
 }

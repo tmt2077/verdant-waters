@@ -35,6 +35,7 @@ export function createOuting(lake,clear,emit=()=>{}){
   let phase='idle',age=0,fish=null,bait=null,surface=null,range=0,heading=0;
   let progress=0,strain=0,reeling=false,surge=0,loss=0,bite=0,slip=0,strike=null;
   let tip=null,origin=null,lastDisturbance=0,waterAt=0,catchData=null,blocked=false;
+  let cargo=null,shore=null,creel=null;
   const school=[];
   const change=next=>{phase=next;age=0;emit('phase',phase)};
   function splash(x,z,power,droplets=0){
@@ -60,7 +61,7 @@ export function createOuting(lake,clear,emit=()=>{}){
       if(!clear(px,-.111,pz,.199))return false;
       for(const s of [-w,w])if(!clear(px+s*co,.052,pz+s*si,.112))return false;
     }
-    return clear(x,1.09,z,.29);
+    return clear(x,1.09,z,.29)&&clear(x+.619*si+.654*co,.064,z-.619*co+.654*si,.225);
   }
   function clearCast(p,a,desired){
     let reach=0;
@@ -924,6 +925,9 @@ export function createOuting(lake,clear,emit=()=>{}){
     else if(phase==='lost'&&strike)recoil(dt);
     else if(phase==='fight')struggle(dt);
     else if(phase==='lift'&&age>.769)finishFish();
+    else if(phase==='keeping'&&age>=2.975){
+      retire();change('kept');
+    }else if(phase==='kept'&&age>.731){change('aim')}
     else if(phase==='drop'&&age>.633){
       freeFish(true);change('released');
     }else if(phase==='lost'&&age>1.81||phase==='released'&&age>1.16)change('aim');
@@ -939,8 +943,12 @@ export function createOuting(lake,clear,emit=()=>{}){
     seat[1]+=.217*lift*narrow;
     const pitchTarget=mix(look,mix(-.481,-.216,narrow),lift);
     lookPitch=damp(lookPitch,pitchTarget,dt*7.29);
-    const fov=49.6+limit((1.35-aspect)*12,0,15);
-    return [...seat,castingAngle,lookPitch,fov];
+    const vfov=49.6+limit((1.35-aspect)*12,0,15);
+    // A portrait framing lens brings the net back inside arm's reach.
+    const close=max(vfov,min(95,2*atan2((fish?.len||.49)*.836,.893*aspect)/degrees));
+    const fov=mix(vfov,close,lift);
+    const base=[...seat,castingAngle,lookPitch,fov];
+    return phase==='keeping'?carryView(base):base;
   }
   function startFishing(base){
     const onDeck=aboard;
@@ -961,6 +969,7 @@ export function createOuting(lake,clear,emit=()=>{}){
     }
     if(best)yaw=best[0];
     angling=true;castingAngle=yaw;heading=yaw;blocked=!best;
+    if(!aboard)shore=shorePlace();
     range=best?best[1]:reach;lookPitch=-atan2(h,range)+.056;
     progress=0;strain=0;catchData=null;slip=0;reeling=false;
     change('aim');
@@ -970,7 +979,135 @@ export function createOuting(lake,clear,emit=()=>{}){
     const state=pose(f,mode,elapsed);
     draw(1,p,...frame,[f.phase,state.effort,f.breed,f.id],f.len,state);
   }
-  function net(draw){
+  // The creel is slung outside the starboard gunwale. The same submerged
+  // pot rests in the shallows for shore fishing, clear of the release path.
+  function shorePlace(){
+    for(const side of [.82,-.82,.57,-.57,.34,-.34,0]){
+      const yaw=heading+side,p=ahead(location,yaw,.895);
+      if(clear(p[0],.156,p[2],.228)&&clear(p[0],-.162,p[2],.174))
+        return {p,yaw:yaw-.67};
+    }
+    return {p:ahead(location,heading,.874),yaw:heading-.67};
+  }
+  function creelSite(seated){
+    const b=seated?craft:shore;
+    const frame=axes(b.yaw,b.pitch,b.roll),[r,u,f]=frame;
+    const origin=seated?along(along(along(b.p,r,.654),f,.619),u,-.279):[b.p[0],-.303,b.p[2]];
+    const mouth=along(origin,u,.732);
+    const t=phase==='keeping'?age:0;
+    const lid=2.062*smooth((t-.428)/.382)*(1-smooth((t-2.014)/.338));
+    return {seated,origin,frame,mouth,lid,progress:limit(t/2.975)};
+  }
+  function keep(){
+    if(phase!=='net'||!cam||!fish||!angling)return false;
+    if(!aboard&&!shore)shore=shorePlace();
+    const [x,,z]=creelSite(aboard).mouth;
+    const turn=wrap(atan2(x-cam[0],cam[2]-z)-cam[3]);
+    cargo={...landing(),eye:cam.slice(),turn,heading:cam[3],wet:false};
+    reeling=false;change('keeping');
+    creel=carrying();
+    emit('keep',catchData);
+    return true;
+  }
+  function retire(){
+    const idx=school.indexOf(fish);
+    if(idx!==-1)school.splice(idx,1);
+    fish=null;cargo=null;
+  }
+  // Approach the mouth with the fish's shoulders supported, then let it
+  // slide in head first. Both the camera and the catch follow the
+  // moving boat during the transfer. The oar and the net stay inboard.
+  function carryView(base){
+    const q=cargo,start=q.eye,site=creelSite(aboard),mouth=site.mouth;
+    const arrival=smooth((age-.179)/.947),resume=smooth((age-2.13)/.825);
+    const enter=arrival*(1-resume),dip=smooth((age-1.461)/.526);
+    const eye=blend(start.slice(0,3),base,resume);
+    eye[1]=mix(eye[1],max(aboard?1.34:1.51,mouth[1]+.91),enter);
+    // Rise from the thwart before withdrawing the bag if the chosen
+    // casting direction puts the hoop directly above the lid.
+    const rise=smooth((age-.012)/.287)*(1-smooth((age-.369)/.51));
+    if(aboard)eye[1]=max(eye[1],start[1]+rise*(1-smooth((abs(q.turn)-.881)/.417))*.289);
+    const facing=atan2(mouth[0]-eye[0],eye[2]-mouth[2]);
+    const yaw=start[3]+(q.turn+wrap(facing-start[3]-q.turn))*enter;
+    const pitch=atan2(mouth[1]+(.174+.085*q.scale)*(1-dip)-eye[1],dist(mouth,eye));
+    const vfov=mix(mix(start[5],base[5],resume),65.4+limit((1-aspect)*23,0,16),enter);
+    return [...eye,yaw,mix(mix(start[4],base[4],resume),pitch,enter),vfov];
+  }
+  function carrying(){
+    const site=creelSite(aboard),{mouth,frame:[,u]}=site;
+    const q=cargo,a=age,k=q.scale;
+    const raised=smooth((a-.064)/.421),seat=smooth((a-.632)/.712);
+    const pitch=smooth((a-.681)/.728),release=limit((a-1.415)/.551);
+    // Limit the insertion depth at both extremes of the 32–68 cm shoal.
+    const height=mix(.411*k+.045,-.414-.066*max(0,.605-k),release**1.65);
+    const [rightEye,upEye,front]=axes(cam[3],cam[4]);
+    const startAxes=axes(q.eye[3],q.eye[4]);
+    const dot=(x,y)=>x.reduce((v,q,i)=>v+q*y[i],0);
+    const toward=(x,y,z)=>along(along(along(cam.slice(0,3),rightEye,x),upEye,y),front,z);
+    const pivot=p=>toward(...startAxes.map(v=>dot(along(p,q.eye,-1),v)));
+    const target=along(mouth,u,height);
+    const carried=along(pivot(q.fish),upEye,(.078*k+.017)*raised);
+    const arc=blend(carried,target,seat);
+    const centre=dot(along(arc,cam,-1),rightEye)+.063*k*(1-pitch);
+    const pan=smooth((a-.469)/.192)*(1-smooth((a-.888)/.261));
+    const point=along(arc,rightEye,-centre*pan*smooth((.953-aspect)/.371));
+    point[1]=max(point[1],min(target[1],mouth[1]+.051+.41*k*pitch)*smooth((a-.32)/.31));
+    // Resolve the last few degrees directly into the pot's frame. Its
+    // local up becomes the fish's reverse axis even on a rolling skiff.
+    const yaw=cam[3]-PI/2;
+    const head=axes(yaw,mix(-.011,-PI/2,pitch),q.roll*(1-pitch));
+    const right=head[0],up=head[1];
+    if(pitch>.655){
+      const t=smooth((pitch-.655)/.345),unit=v=>v.map(x=>x/(hypot(...v)||1));
+      const face=unit(blend(head[2],u.map(x=>-x),t));
+      const x=unit(along(right,face,-dot(right,face)));
+      head[0]=x;head[1]=unit(along(along(up,face,-dot(up,face)),x,-dot(x,up)));head[2]=face;
+    }
+    // Lower the hoop along its own normal until the lower fins are clear.
+    // Only then rotate the handle down to the port side of the skiff.
+    const free=smooth((a-.024)/.224),clear=smooth((a-.221)/.431);
+    const swivel=(cam[3]-q.heading)*smooth((a-.314)/.28)+.867*clear;
+    const netFrame=q.netFrame.map(([x,y,z])=>[x*cos(swivel)-z*sin(swivel),y,x*sin(swivel)+z*cos(swivel)]);
+    const berth=along(along(cam.slice(0,3),rightEye,-.143),axes(cam[3])[2],.131);
+    berth[1]=aboard?.511:.714;
+    const net=blend(along(q.net,q.netFrame[1],-(.339*k+.039)*free),berth,clear);
+    net[1]+=(cam[1]-q.eye[1])*(1-clear)-.029*sin(clear*PI)-.088*clear;
+    // Tilt the staff up without lifting the entire hoop back into the fish.
+    const guard=smooth((abs(q.turn)-.854)/.377)*smooth((a-.249)/.127)*(1-smooth((a-.552)/.199));
+    if(guard){
+      const [r,v,z]=netFrame,n=hypot(...v),y=v.map(t=>t/n);
+      netFrame[1]=turn(y,z,.184*guard).map(t=>t*n);
+      netFrame[2]=turn(z,y,-.184*guard);
+    }
+    const settle=smooth((a-.395)/.317);
+    const slide=along(along(berth,axes(cam[3])[2],-.295*settle),rightEye,-.192*settle);
+    net[0]+=slide[0]-berth[0];net[2]+=slide[2]-berth[2];
+    const reach=handleAt(net,netFrame,k);
+    const contact=along(point,head[1],-.084*k);
+    const handoff=smooth((a-.329)/.423);
+    const withdraw=smooth((a-1.37)/.305);
+    const out=sign=>along(along(along(mouth,u,.135),axes(cam[3])[0],sign*.226),axes(cam[3])[2],-.158);
+    return {...site,fish:point,fishFrame:head,scale:k,net,netFrame,grip:reach,
+      left:blend(along(contact,head[2],.124*k),out(-1),withdraw),
+      right:blend(blend(reach,along(contact,head[2],-.219*k),handoff),out(1),withdraw),
+      hold:[1-withdraw,1-withdraw],grasp:1-handoff,slide:release,visible:a<2.352};
+  }
+  function handleAt(net,frame,k){
+    // Match the centreline of landingNet's curved wooden grip at t=.28.
+    return along(along(along(net,frame[0],-.041552*k),frame[1],.1164775*k),frame[2],-1.11792*k);
+  }
+  function netTargets(site){
+    const {fish:p,fishFrame:frame,net,netFrame,scale:k}=landing();
+    const grip=handleAt(net,netFrame,k);
+    return {...site,fish:p,fishFrame:frame,scale:k,net,netFrame,grip,
+      left:along(along(p,frame[1],-.084*k),frame[2],.124*k),right:grip,
+      hold:[phase==='net'?1:phase==='lift'?smooth((age-.56)/.209):1-smooth(age/.21),1],
+      grasp:1,slide:0,visible:true};
+  }
+  function drawCreel(draw,site){
+    draw(7,site.origin,...site.frame,[site.lid,+site.seated,site.slide||0,0]);
+  }
+  function landing(){
     const lifting=phase==='lift',dropping=phase==='drop',scale=fish.len;
     const dry=lifting ? age : dropping ? .633-age : 1;
     const carry=limit((dry-.059)/((lifting ? .769 : .633)-.059));
@@ -1008,11 +1145,17 @@ export function createOuting(lake,clear,emit=()=>{}){
     const facing=yaw+wrap((dropping?heading-.228:fish.angle)-yaw)*free;
     const koi=axes(facing,mix(pitch,fish.pitch,free),mix(tilt-roll,fish.bank,free));
     const resting={...fish,bank:fish.bank*free,pitch:fish.pitch*free};
-    fishMesh(draw,resting,blend(point,water,free),koi,'net',age);
+    const body=blend(point,water,free);
     const depth=1+.086*flop;
     const netPoint=along(point,frame[1],.086*(depth-1)*scale-(.45*scale+.071)*slip);
     const across=turn(frame[0],frame[2],-.072),length=turn(frame[2],frame[0],.072);
-    draw(6,along(netPoint,frame[0],.036*scale),across,frame[1].map(q=>q*depth),length,zero,scale);
+    return {fish:body,fishFrame:koi,net:along(netPoint,frame[0],.036*scale),
+      netFrame:[across,frame[1].map(q=>q*depth),length],scale,resting,roll:tilt-roll};
+  }
+  function net(draw){
+    const moving=phase==='keeping',s=moving?creel:landing();
+    if(!moving||s.visible)fishMesh(draw,moving?cargo.resting:s.resting,s.fish,s.fishFrame,'net',age);
+    if(!moving||age<.761)draw(6,s.net,...s.netFrame,zero,s.scale);
   }
   function tackle(draw){
     const [r,u,f]=axes(cam[3],cam[4]);
@@ -1062,8 +1205,10 @@ export function createOuting(lake,clear,emit=()=>{}){
     if(craft&&dist(eye,craft.p)<49){
       const b=craft;
       draw(0,b.p,...axes(b.yaw,b.pitch,b.roll),b.angles);
+      drawCreel(draw,aboard&&creel?creel:creelSite(true));
     }
-    const landed=phase==='lift'||phase==='net'||phase==='drop';
+    if(angling&&!aboard&&creel)drawCreel(draw,creel);
+    const landed=phase==='lift'||phase==='net'||phase==='drop'||phase==='keeping';
     for(const f of school){
       if(f===fish&&landed)continue;
       if(f!==fish&&dist(eye,f.p)>(lake?14:12))continue;
@@ -1086,6 +1231,14 @@ export function createOuting(lake,clear,emit=()=>{}){
       clock=frameEnd;
     }
     cam=angling?angle(dt):aboard?pilot(dt):null;
+    creel=phase==='keeping'?carrying():aboard?creelSite(true):angling&&shore?creelSite(false):null;
+    if(creel&&(phase==='net'||phase==='lift'||phase==='drop'))creel=netTargets(creel);
+    if(phase==='keeping'&&!cargo.wet&&creel.slide>.46){
+      const tip=along(creel.fish,creel.fishFrame[2],.402*creel.scale);
+      if(tip[1]<.014){
+        cargo.wet=true;splash(tip[0],tip[2],.211,5);emit('splash',.241,tip);
+      }
+    }
     return cam||base;
   }
   function stop(){keystate.clear();stick.fill(0);reeling=false}
@@ -1103,7 +1256,8 @@ export function createOuting(lake,clear,emit=()=>{}){
     if(down)keystate.add(key);else keystate.delete(key);
   }
   function endCatch(){
-    freeFish(phase==='lift'||phase==='net'||phase==='drop');
+    if(phase==='keeping')retire();else freeFish(phase==='lift'||phase==='net'||phase==='drop');
+    shore=creel=null;
     strike=null;angling=false;change('idle');stop();
   }
   function leave(){
@@ -1131,7 +1285,7 @@ export function createOuting(lake,clear,emit=()=>{}){
     else if(aboard)zoom=limit(zoom+v*.163,.669,1.49);
   }
   return {step,toggle,leave,reset,stop,key,stick,turnLook,zoomIn,meshes,impacts,lake,spray,freeSurface,
-    disturb,touchWater,
+    disturb,touchWater,keep,
     get shocks(){return {...shockLog}},
     get reedShoal(){return school},
     get hydro(){
@@ -1144,7 +1298,7 @@ export function createOuting(lake,clear,emit=()=>{}){
     get wake(){return craft?[craft.p[0],craft.p[2],craft.yaw,craft.speed]:null},
     get active(){return aboard||angling},get fishing(){return angling},get aboard(){return aboard},
     get phase(){return phase},
-    get status(){return {aboard,cabin,angling,phase,progress,strain,reeling,slip,catchData,age,blocked,
+    get status(){return {creel,aboard,cabin,angling,phase,progress,strain,reeling,slip,catchData,age,blocked,
       surge,tip,bait,range,stall:!!craft?.stalled,angle:craft?.yaw,position:craft?.p,speed:craft?.speed,
       draw:angling&&phase==='aim'?clearCast(location,castingAngle,reach):0,cam,
       koi:school.length,hits:impacts.length}}

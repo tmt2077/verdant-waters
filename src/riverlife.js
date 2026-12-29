@@ -1,6 +1,6 @@
 // Additional opaque geometry is drawn into each scene's real depth buffer
 // and its reflected camera, before the water surface and atmospheric passes.
-import {skiff,nishikigoi,rod,bobber,monofilament,sprayBead,landingNet} from './craft-geometry.js';
+import {skiff,nishikigoi,rod,bobber,monofilament,sprayBead,landingNet,bambooCreel} from './craft-geometry.js';
 import {localReflections} from './light-probe.js';
 import * as M from './mat4.js';
 import {koiRelief} from './koi-relief.js';
@@ -104,6 +104,14 @@ fn apparentHeight(p:vec3f,eye:vec3f)->f32{
            + joints[i.z]*bind.weights.z+joints[i.w]*bind.weights.w;
     p=(pose*vec4f(p,1.)).xyz;
     n=unit((pose*vec4f(n,0.)).xyz);
+  }
+  if(kind==7.){
+    if(joint>0.5){
+      let axle=vec2f(.154,.742);
+      p=vec3f(axle+rot(-a.x,p.xy-axle),p.z);
+      n=vec3f(rot(-a.x,n.xy),n.z);
+    }
+    if(joint< -.5&&a.y<.5){p=vec3f(0.);}
   }
   if(kind==2.){
     let l=sat(p.z/2.162);
@@ -1164,6 +1172,28 @@ fn skiffSurface(s:Surf,n:vec3f,V:vec3f,L:vec3f,dx:vec3f,dy:vec3f,tx:vec2f,ty:vec
    if(id==20.){c=mix(vec3f(.153,.186,.161),vec3f(.83,.836,.738),sat(.19+pow(1.-nv,2.)));gloss=.41;}
    if(id==21.){c=vec3f(1.812,.045,.001);gloss=.52;}
    if(id==22.){c=vec3f(1.02,.979,.882);gloss=.77;}
+   if(id==29.||id==30.){
+     // Fine fibres follow the actual tape, with a feathered cut edge.
+     let edge=min(uv.y,1.-uv.y);
+     let hue=hash(vec2f(m,2.73));
+     let streak=field(vec2f(uv.x*15.+m,uv.y*8.+m*1.72));
+     let fibers=field(vec2f(uv.x*122.+m,uv.y*38.+m));
+     let dry=mix(vec3f(.219,.095,.028),vec3f(.57,.357,.123),hue);
+     let wash=mix(1.,.52,soaked);
+     let ridge=.79+.19*streak+.13*fibers-.31*(1.-smoothstep(.0,.17,edge));
+     c=dry*wash*ridge*select(.82,1.,id==30.);
+     gloss=.087+.29*soaked;power=52.+94.*soaked;
+   }
+   if(id==31.){
+     let stripe=field(s.local.xz*58.);
+     let glow=smoothstep(.14,.76,s.local.y);
+     c=mix(vec3f(.029,.018,.009),vec3f(.136,.067,.033),glow)*(.51+.5*stripe);
+     gloss=.016;
+   }
+   if(id==32.){
+     let cord=field(vec2f(uv.x*92.,uv.y*9.));
+     c=vec3f(.056,.03,.015)*(.615+.67*cord);gloss=.177;
+   }
    if(id==27.){
      let crumbs=field((s.local.xy+.58*s.local.zz)*769.);
      c=mix(vec3f(.174,.052,.008),vec3f(.893,.52,.107),crumbs);
@@ -1237,7 +1267,7 @@ export function renderLife(shared,textures){
   const {device}=shared;
   if(current?.device===device)return current;
   const module=device.createShaderModule({code:program,label:'Koi, tackle, planked boat and oars'});
-  const shapes=[skiff,nishikigoi,rod,monofilament,bobber,sprayBead,landingNet];
+  const shapes=[skiff,nishikigoi,rod,monofilament,bobber,sprayBead,landingNet,bambooCreel];
   const vertex={module,entryPoint:'shape',buffers:[
       {arrayStride:48,attributes:attributes([3,3,2,4])},
       {arrayStride:80,stepMode:'instance',attributes:attributes([4,4,4,4,4],4)}]};
@@ -1375,7 +1405,7 @@ export function renderLife(shared,textures){
     pass.setPipeline(light?occluders:pipeline);pass.setBindGroup(0,light?sunLayer:info[+!!mirror].bg);
     pass.setVertexBuffer(1,transforms);
     for(let i=0;i<mesh.length;i++){
-      const m=mesh[i];if(!m.count||light&&i>2)continue;
+      const m=mesh[i];if(!m.count||light&&i>2&&i!==7)continue;
       pass.setVertexBuffer(0,m.vertex);pass.setIndexBuffer(m.index,'uint32');
       pass.drawIndexed(m.length,m.count,0,0,m.offset);
     }

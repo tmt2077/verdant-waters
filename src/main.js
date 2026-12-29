@@ -6,7 +6,7 @@ import {riverAudio} from './river-audio.js';
 import lakeMarkup from './lake-document.js';
 
 const $=id=>document.getElementById(id),body=document.body,stage=$('stage');
-const view=$('stream'),frame=$('lake'),guide=$('guide');
+const view=$('stream'),frame=$('lake'),guide=$('guide'),creel=$('creel');
 window.waterGraphics=graphics;
 const walk=navigation(refresh),audio=riverAudio({read:asset,scene:()=>page,world:()=>playWater.current});
 let page='falls',field,lake,fallJob,lakeJob,revision=0,first=true;
@@ -19,6 +19,7 @@ const lightDevice=coarse||navigator.deviceMemory<=4;
 const sceneFiles={falls:['geometry','shading','skylight','navigation','fallsRays','fallsBed','plunge','headwater','originFX','shaftAir','intake','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine','nishiki'],lake:['geometry','shading','lakeWorld','lakeMaterials','lakeRays','lakeBed','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine','nishiki']};
 const loads={falls:0,lake:0},amount={};
 const playWater=window.waterPlay=expedition({
+  pauseCreel(open){if(page==='lake')lake?.pause(open||document.hidden)},
   scene:()=>page,ready:()=>ready,reveal,read,coarse,sfx:audio,
   stop:()=>{
     stop();
@@ -91,7 +92,7 @@ $('retry').onclick=()=>location.reload();
 function reveal(){
   if(clean)return;
   body.classList.remove('idle');clearTimeout(idleTimer);
-  if(ready&&!guide.open)idleTimer=setTimeout(()=>body.classList.add('idle'),4200);
+  if(ready&&!guide.open&&!creel.open)idleTimer=setTimeout(()=>body.classList.add('idle'),4200);
 }
 function hide(value){
   clean=!!value;body.classList.toggle('clean',clean);
@@ -140,10 +141,11 @@ function loop(now){
   if(backlog>=2)return;
   const dt=stamp?Math.min(.072,(now-stamp)/1000):0;
   stamp=now;
-  if(!guide.open)time+=dt;
-  const step=guide.open?0:dt;
+  const paused=guide.open||creel.open;
+  if(!paused)time+=dt;
+  const step=paused?0:dt;
   const cam=playWater.step('falls',step,walk.step(step),view.width/view.height);
-  if(now-audioAt>72){audio.update(!muted&&!guide.open,cam);audioAt=now}
+  if(now-audioAt>72){audio.update(!muted&&!guide.open&&!creel.open,cam);audioAt=now}
   try{
     render(cam);
     if(field.errors.length)throw Error('显卡绘制中断，请重试。');
@@ -269,7 +271,7 @@ function play(){
 function sound(){
   muted=!muted;playWater.arm(!muted);
   if(page==='lake')lake?.mute(muted);
-  else audio.update(!muted&&!guide.open,playWater.current?.status.cam||walk.camera);
+  else audio.update(!muted&&!guide.open&&!creel.open,playWater.current?.status.cam||walk.camera);
   refresh();focus();reveal();
 }
 async function fullscreen(){
@@ -287,8 +289,9 @@ function help(){
   $('how').textContent=page==='lake'?'长按水面或 Enter':'鼠标滚轮';
   $('liftTitle').textContent='上升 / 下潜';
   if(coarse){
+    $('basketTip').textContent='点鱼篓';
     $('gamesTip').textContent='点乘船或钓鱼';
-    $('castTip').textContent='左手摇杆划船、掌舵。钓鱼时拖动瞄准，点抛竿。浮漂下沉后点提竿，按住收线，张力过高时松开。';
+    $('castTip').textContent='左手摇杆划船、掌舵。钓鱼时拖动瞄准，点抛竿。浮漂下沉后点提竿，按住收线，张力过高时松开。起网后选择放入鱼篓或放生。';
     $('look').textContent='单指拖动';
     $('moveTip').textContent='左下摇杆';
     $('liftTip').textContent='右下箭头';
@@ -314,7 +317,13 @@ for(const el of document.querySelectorAll('[data-q]'))el.onclick=()=>{quality=+e
 const moves=new Set(['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','ShiftLeft','ShiftRight','Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ControlLeft','ControlRight']);
 function shortcut(e){
   if(e.altKey||e.metaKey||e.ctrlKey&&!moves.has(e.code))return;
-  if(e.target?.tagName==='BUTTON'&&['Space','Enter'].includes(e.code)&&!playWater.current?.fishing)return;
+  if(e.isComposing||e.target?.isContentEditable||e.target?.matches?.('input,textarea,select'))return;
+  if(creel.open){
+    if(e.code==='KeyI'&&!e.repeat){creel.close();e.preventDefault()}
+    return;
+  }
+  if(e.target?.tagName==='BUTTON'&&['Space','Enter','NumpadEnter'].includes(e.code)&&
+     (!playWater.current?.fishing||e.target.id==='keep'||e.target.id==='basket'))return;
   if(guide.open){
     if(e.code==='Slash'||e.code==='Escape'){guide.close();e.preventDefault()}
     if(e.code==='KeyG'&&page==='falls'){visit();e.preventDefault()}return;
@@ -355,6 +364,9 @@ function shortcut(e){
   if(moves.has(code)){walk.key(code);e.preventDefault()}
 }
 function keyup(e){
+  if(creel.open||e.isComposing||e.target?.isContentEditable||e.target?.matches?.('input,textarea,select'))return;
+  if(e.target?.tagName==='BUTTON'&&['Space','Enter','NumpadEnter'].includes(e.code)&&
+     (e.target.id==='keep'||e.target.id==='basket'))return;
   if(playWater.hotkey(e.code,false)){e.preventDefault();e.stopImmediatePropagation();return}
   if(e.code==='ShiftLeft'||e.code==='ShiftRight')clearTimeout(shiftTimer);
   walk.key(e.code,false);
@@ -374,7 +386,7 @@ window.addEventListener('message',e=>{
 document.addEventListener('visibilitychange',()=>{
   stop();
   if(document.hidden){silence();return}
-  if(page==='lake')lake?.pause(guide.open);else begin();
+  if(page==='lake')lake?.pause(guide.open||creel.open);else begin();
 });
 view.oncontextmenu=e=>e.preventDefault();
 let pendingWater=0;
