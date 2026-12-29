@@ -1,3 +1,4 @@
+import {makeFoam,cascade} from './cascade.js';
 // Verdant Falls. World space is measured in metres, Y up. Linear HDR in and out.
 // The RG channels store the slope of a seamless, multi-directional wave
 // spectrum. B is periodic turbulence. A is light density after refraction.
@@ -116,7 +117,7 @@ struct WaterFrame {
 
 const fogColor = vec3f(.216, .31, .30);
 const lip = vec3f(-1.65, 4.49, -16.8);
-const plunge = vec2f(-1.65, -15.8);
+const plunge = vec2f(-1.504, -15.76);
 const airWater = .7501875;
 
 fn rnd(n: f32) -> f32 {
@@ -165,250 +166,7 @@ fn sunPatch(p: vec3f) -> f32 {
   return .25*(directSun(p+a)+directSun(p-a)+directSun(p+b)+directSun(p-b));
 }
 
-// Time-of-flight coordinates stretch the ribbons as gravity accelerates them.
-struct FallV {
-  @builtin(position) pos: vec4f,
-  @location(0) p: vec3f,
-  @location(1) st: vec2f,
-  @location(2) @interpolate(flat) id: u32,
-}
-@vertex fn vsFall(@builtin(vertex_index) vi: u32, @builtin(instance_index) id: u32) -> FallV {
-  let yarn = id >= 3u;
-  let nx = select(14u, 2u, yarn);
-  let tile = vi / 6u;
-  let st = (vec2f(f32(tile % nx), f32(tile / nx)) + quadCorner(vi)) / vec2f(f32(nx), 44.);
-  let u = st.x * 2. - 1.;
-  let t = mix(-.36, 1.035, st.y);
-  let age = max(t, 0.);
-  let seed = f32(id) * 9.219 + .35;
-  let h = random3(vec3f(seed, seed*.91, seed+4.));
-  let spin = t - view.eyeTime.w * (1.044 + h.y * .06);
-  let pulse = sin(spin*26.+h.z*12.) * .7 + sin(spin*43.+h.y*13.) * .3;
-  let crosswind = (.011+.014*age)*sin(spin*11.7 + .53) + .029*age*age;
-  let width = .56-.14*sin(age*2.36)+age*age*.098;
-  var x = u * width + (.014+.037*age)*pulse + .024*sin(spin*6.+9.*u)*age;
-  var z = t + (f32(id) - 1.)*.086 + .086*sin(x*9. + t*2.6) + .04*pulse*age;
-  if (yarn) {
-    let center = (h.x*2.-1.) * width * .93;
-    let stray = (h.y - .5) * age * age;
-    let offset = vec2f(center + stray * .24, t + .012 + .22*(h.z - .5) + stray*.72);
-    let toEye = view.eyeTime.xz - lip.xz - offset;
-    let tangent = vec2f(toEye.y,-toEye.x) * inverseSqrt(max(.001, dot(toEye,toEye)));
-    let halfWidth = (.004 + .048*h.z*h.z) * (.84 + .64*pulse+.16*age);
-    let draft = .027*sin(spin*8.1+h.x*4.)+.019*sin(spin*18.1+h.y*4.);
-    let p = offset + tangent * (u * halfWidth+age*draft) + vec2f(.039,.071)*pulse*age;
-    x = p.x;
-    z = p.y;
-  }
-  let rise = (.012*sin(13.*x+18.*spin)+.016*sin(24.*x-3.)+.011*cos(x*9.)
-      - .21*x*x - .033*x - .029) * (1.-smoothstep(0.,.4,age));
-  let p = lip + vec3f(x + crosswind, rise - lip.y * age * (.065 + .935*age), z);
-  var o: FallV;
-  o.pos = view.vp * vec4f(p,1.);
-  o.st = vec2f(u, t);
-  o.p = p;
-  o.id = id;
-  return o;
-}
-fn shadeFall(i: FallV) -> vec4f {
-  let u = i.st.x;
-  let t = max(0.,i.st.y);
-  let fine = i.id >= 3u;
-  let h = rnd(f32(i.id) * 3.12 + .71);
-  let ft = i.st.y - view.eyeTime.w * (1.044+.046*h);
-  let x = u * select(.51,.059,fine) + h*1.53;
-  let drift = .031*t*sin(17.6*ft+5.*u) + .007*sin(12.4*ft+7.4*h);
-  let q = vec2f(x+drift,ft);
-  let pack = textureSample(waves, waveSampler, q*vec2f(1.,.51)).b;
-  let streak = textureSample(waves, waveSampler, q*vec2f(5.13,.83)+vec2f(.032*pack, h)).b;
-  let wisps = textureSample(waves, waveSampler, q*vec2f(20.,2.9)+vec2f(.069*pack, u*.011)).b;
-  let beads = textureSample(waves, waveSampler, q*vec2f(42.,13.2)+vec2f(.09*wisps,0.)).b;
-  let flowNoise = textureSample(waves,waveSampler,vec2f(i.p.x*1.36 + drift,ft*1.21)).b;
-  let runnel = textureSample(waves,waveSampler,vec2f(i.p.x*1.87, .28*ft+1.7)).b;
-  let billow = textureSample(waves,waveSampler,vec2f(i.p.x*2.8 + drift,ft*4.9)).b;
-  let value = pack*.16 + streak*.23 + wisps*.2 + beads*.08 + flowNoise*.17 + billow*.16;
-  let cave = textureSample(waves,waveSampler,vec2f(i.p.x*2.4+.09*flowNoise,ft*1.73)).b;
-  let cuts = smoothstep(.26,.69,cave + .55*flowNoise-.275);
-  let margin = abs(u) + (pack-.5)*(.62+.5*t*t) + (streak-.5)*.36;
-  let edge = 1.-smoothstep(.46,1.,margin);
-  let air = smoothstep(.388,.57,value);
-  let breakup = smoothstep(.45,.61,value + .38*wisps-.19);
-  let cohesion = smoothstep(.26,.61,runnel + .41*flowNoise-.205);
-  let base = mix(vec3f(.011,.024,.028), vec3f(.181,.27,.32), air);
-  let coreLight = vec3f(.51,.62,.704) * (breakup*.61 + max(beads-.62,0.));
-  let rim = .062*max(0.,.6+u*.46) + .73*(1.-smoothstep(.09,.57,t));
-  let radiance = (base + coreLight) * (.453 + rim + .21*pack - .17*t);
-  let shade = (.618-.346*smoothstep(.28,.82,t))*(.021 + 1.92*billow);
-  let lum = mix(radiance, vec3f(.261,.433,.391), select(0.,.25,fine))*shade;
-  var alpha = edge * (.17 + air*.59 + breakup*.25);
-  alpha *= mix(.21+.61*cohesion,.17+.47*cohesion,smoothstep(.21,.88,t));
-  alpha *= (.31+.85*smoothstep(.19,.73,billow))*(.26+1.09*cuts);
-  if (i.id == 0u) {
-    alpha *= .92 - .39*t*t;
-  } else if (i.id == 1u) {
-    alpha *= .61 + .3*streak;
-  } else {
-    alpha *= select(.29,.18,fine) + .79*breakup;
-  }
-  // Rivulets share stable channels carved by the rocks at the lip.
-  let rockX = i.p.x-lip.x + .34*drift;
-  let channel = .49 + .23*sin(19.*rockX+1.9) + .22*sin(35.*rockX-.81) + .37*(runnel-.5);
-  alpha *= mix(.34+.71*smoothstep(.23,.72,channel),.93,smoothstep(.13,.61,t));
-  alpha *= smoothstep(-.36,-.03,i.st.y);
-  if (submerged(i.p) || alpha < select(.017,.073,i.id==0u)) { discard; }
-  // Thread-sized gaps preserve glimpses of dark wet rock through falling spray.
-  let clumps=smoothstep(.375,.62,.49*billow+.28*flowNoise+.23*pack);
-  let ribbon=lum*mix(.41,1.19,clumps)*vec3f(.94,1.0,.919);
-  return vec4f(airFog(ribbon,distance(view.eyeTime.xyz,i.p)*.84),min(.97,alpha*mix(.67,1.03,clumps)));
-}
-@fragment fn fsFall(i: FallV) -> @location(0) vec4f {
-  return shadeFall(i);
-}
-@fragment fn fsFreeFall(i: FallV) -> @location(0) vec4f {
-  let rgba = shadeFall(i);
-  if (i.pos.z > textureLoad(sceneDepth,vec2i(i.pos.xy),0)) { discard; }
-  return rgba;
-}
-
-struct PlumeV {
-  @builtin(position) pos: vec4f,
-  @location(0) p: vec3f,
-  @location(1) uv: vec2f,
-  @location(2) attr: vec4f, // fade, seed, age, kind
-}
-@vertex fn vsPlume(@builtin(vertex_index) vi: u32, @builtin(instance_index) id: u32) -> PlumeV {
-  let now = view.eyeTime.w;
-  let h = random3(vec3f(f32(id)+.34, f32(id)*.27+1., 11.613));
-  let g = random3(h.zxy * 271.62);
-  let uv = quadCorner(vi) * 2. - 1.;
-  let azimuth = h.y * 6.283185;
-  let dir = vec2f(cos(azimuth),sin(azimuth));
-  var p: vec3f;
-  var velocity = vec3f(0,1,0);
-  var radius: vec2f;
-  var alpha: f32;
-  var kind: f32;
-  var age: f32;
-  if (id < 118u) {
-    // Soft puffs bloom above the plunge and drift away.
-    age = fract(h.x + now*(.21+.25*g.y));
-    let plume = plunge + dir*(.17 + age*(.42+g.x*.93)) + vec2f(.38*(h.z-.5), .18*age);
-    p = vec3f(plume.x,.056+age*age*(.16+.61*g.z),plume.y);
-    radius = vec2f(.43,.23) * (.44+age*1.19) * (.72+g.z*.62);
-    alpha = (.0057+.007*h.z) * smoothstep(0.,.23,age) * (1.-smoothstep(.3,1.,age));
-    kind = 0.;
-  } else if (id < 5800u) {
-    // Fast drops breaking off the lip.
-    age = fract(1.046*now+h.x);
-    let k = age*age;
-    let width = .535 - .144*sin(age*2.21) + k*.095;
-    let vx = (g.x-.5)*.57;
-    let vz = .59+.81*g.y;
-    p = lip + vec3f((h.z*2.-1.)*width + k*vx, -(lip.y+.04)*k, vz*age);
-    velocity = vec3f(vx*2.*age, -2.*lip.y*age, vz);
-    let size = .0015 + .005*g.z*g.z;
-    radius = vec2f(size, size + .041*age);
-    alpha = (.056+.22*g.y) * smoothstep(.04,.31,age);
-    kind = 1.;
-  } else {
-    // Secondary droplets fly outward with ballistic lifetimes.
-    let up = .88 + 1.88*g.y*g.y;
-    let life = up * (2./9.81);
-    age = fract(now/life+h.x);
-    let t = life*age;
-    let v = dir*(.57+1.49*g.z);
-    let place = plunge + vec2f((h.z-.5)*1.21,.34*(g.x-.32)) + t*v;
-    p = vec3f(place.x, .012+t*(up-4.905*t), place.y);
-    velocity = vec3f(v.x, up-9.81*t, v.y);
-    let size = .0012+.0039*g.x*g.x;
-    radius = vec2f(size, size+.0067*length(velocity));
-    alpha = (.062+.16*g.y) * (1.-smoothstep(.67,1.,age));
-    kind = 2.;
-  }
-  let toEye = unit3(view.eyeTime.xyz-p);
-  let right = unit3(cross(velocity,toEye));
-  let up = cross(toEye,right);
-  let pixel = length(view.eyeTime.xyz-p) / max(view.flags.z,1.);
-  let wide = max(radius,vec2f(.53*pixel));
-  p += right * (uv.x*wide.x) + up * (uv.y*wide.y);
-  var o: PlumeV;
-  o.pos = view.vp * vec4f(p,1.);
-  o.p = p;
-  o.uv = uv;
-  o.attr = vec4f(alpha*min(1.,radius.x/wide.x),g.y,age,kind);
-  return o;
-}
-fn shadePlume(i: PlumeV) -> vec4f {
-  if (submerged(i.p)) { discard; }
-  let a = max(0.,1.-dot(i.uv,i.uv));
-  var alpha = i.attr.x * a*a;
-  var col = vec3f(.57,.72,.82);
-  if (i.attr.w < .5) {
-    let q = vec2f(i.uv.x-.17*i.attr.z, i.uv.y-.35*i.attr.z) + vec2f(i.attr.y);
-    let n = mistNoise(.33*q, .8)*.71 + mistNoise(.94*q,.3)*.29;
-    alpha *= smoothstep(.1,.73,n)*1.64*smoothstep(-.001,.086,i.p.y);
-    col = vec3f(.18,.294,.302);
-  } else {
-    col *= .76 + i.attr.y*.65;
-  }
-  if (alpha < .002) { discard; }
-  return vec4f(airFog(col, distance(view.eyeTime.xyz,i.p)), alpha);
-}
-@fragment fn fsPlume(i: PlumeV) -> @location(0) vec4f {
-  return shadePlume(i);
-}
-@fragment fn fsFreePlume(i: PlumeV) -> @location(0) vec4f {
-  if (i.pos.z>textureLoad(sceneDepth,vec2i(i.pos.xy),0)) {discard;}
-  return shadePlume(i);
-}
-
-// A shallow hydraulic jump rolls outwards where the current hits the pool.
-// The crests rise above the free surface and are visible in the reflection.
-@vertex fn vsCrest(@builtin(vertex_index) vi: u32) -> PlumeV {
-  let tile = vi/6u;
-  let st = (vec2f(f32(tile%320u),f32(tile/320u)) + quadCorner(vi)) / vec2f(320.,40.);
-  let a = st.x*6.2831853;
-  let t = view.eyeTime.w;
-  let dir = vec2f(cos(a),sin(a));
-  let r = .04+st.y;
-  let s = r*13.-6.*t;
-  let curl = .13*sin(3.*a+1.) + .071*sin(8.*a-2.7*t) + .053*cos(17.*a+.741*t);
-  let q = plunge + vec2f(.0,.092) + dir * (r*(1.+curl)) * vec2f(1.15,.711);
-  let surge = sin(s+1.64*sin(a*5.+1.9*t));
-  let fold = cos(2.26*s+2.4*sin(a*13.-1.4*t)+a*3.);
-  let froth = sin(a*29.-s*2.6) + sin(51.*a+3.*s);
-  let vertical = .059+.035*surge+.027*fold+.021*froth+.027*sin(a*9.-t*5.);
-  let jump = smoothstep(.028,.41,r)*(1.-smoothstep(.45,1.09,r+.22*curl));
-  let h = max(.0,vertical)*jump;
-  let p = vec3f(q.x,h-.0045,q.y);
-  var o: PlumeV;
-  o.pos = view.vp*vec4f(p,1.);
-  o.p = p;
-  o.uv = st;
-  o.attr = vec4f(jump,fold,surge,h);
-  return o;
-}
-fn shadeCrest(i: PlumeV) -> vec4f {
-  let n = textureSample(waves,waveSampler,i.p.xz*.56+vec2f(.0,-.21)*view.eyeTime.w);
-  let m = textureSample(waves,waveSampler,i.p.xz*2.18+vec2f(.25,-.34)*view.eyeTime.w+.16*n.rg);
-  let froth = smoothstep(.27,.72,n.b*.46+m.b*.54+i.attr.w*.79);
-  let veil = (.86+.49*i.attr.z+.42*i.attr.y)*(.41+m.a);
-  let coverage = clamp(smoothstep(.0,.73,i.attr.x)*(.033+.49*froth*froth)*veil,0.,.87);
-  if (submerged(i.p) || coverage<.01) { discard; }
-  let gleam = m.a*m.a*.81+.12*smoothstep(.11,.156,i.attr.w);
-  let tone = .17+.49*froth*froth+.072*i.attr.y+.11*i.attr.z+gleam;
-  let color = vec3f(.028,.082,.09)+vec3f(.238,.359,.336)*tone;
-  return vec4f(airFog(color,distance(i.p,view.eyeTime.xyz)),coverage);
-}
-@fragment fn fsCrest(i: PlumeV) -> @location(0) vec4f {
-  return shadeCrest(i);
-}
-@fragment fn fsFreeCrest(i: PlumeV) -> @location(0) vec4f {
-  let rgba = shadeCrest(i);
-  if (i.pos.z>textureLoad(sceneDepth,vec2i(i.pos.xy),0)) {discard;}
-  return rgba;
-}
-
+${cascade}
 // Main-depth reconstruction keeps the flooded banks and river bed in sync
 // with the current scene, including when the camera crosses the waterline.
 fn unproject(uv: vec2f, z: f32) -> vec3f {
@@ -458,12 +216,13 @@ fn ripples(p: vec2f, du: vec2f, dv: vec2f, t: f32, base: vec2f) -> vec3f {
   let d = p-plunge;
   let r = max(.001,length(d));
   let attenuation = exp(-r*.54);
-  let breaking = (.67+.83*a.b) * (1.+attenuation*1.76);
+  let breaking = (.67+.83*a.b) * (1.+attenuation*.42);
   var slope = (a.rg-.5)*.108 + unswirl(b.rg-.5)*.091 + (c.rg-.5)*.041;
   slope += (cap.rg-.5)*vec2f(.079,.218);
   slope = base + slope*breaking;
   let ring = sin(r*11.-t*6.6+a.b*2.1) + .48*sin(r*23.-t*9.4-b.b*3.4);
-  slope += .063*d/r * ring * attenuation;
+  let remnant=sin(r*6.19-t*3.6+b.b*1.81+.61*sin(p.x*2.3))*attenuation;
+  slope += .089*d/r * ring * attenuation+remnant*vec2f(.056,.107);
   return unit3(vec3f(-slope.x,1.,-slope.y));
 }
 
@@ -498,25 +257,37 @@ fn caustics(p: vec3f, t: f32, dist: f32) -> f32 {
   return radiance*(.35+1.42*w.b)*exp(min(0.,.46*p.y));
 }
 
-// Outgoing waves tear the foam into irregular, slowly revolving lace.
-fn whitewater(p: vec2f, t: f32, footprint: f32) -> vec2f {
-  let d = p-plunge;
-  let r = max(.0001,length(d*vec2f(.88,1.53)));
-  if (r>3.2) { return vec2f(0.); }
-  let lod = max(0.,log2(max(.0001,footprint*74.)));
-  let q = swirl(d)*.51+vec2f(.035*t,-.14*t);
-  let n = textureSampleLevel(waves,waveSampler,q,lod);
-  let m = textureSampleLevel(waves,waveSampler,d*1.19+(n.rg-.5)*.26+vec2f(-.17,.23)*t,lod+.35);
-  let angle = d/max(.17,r);
-  let band = sin(r*16.-6.2*t + n.b*5.1+angle.y*2.3+m.b*2.);
-  let fog = exp(-r*r*1.63);
-  let turbulence = (n.b-.5)*1.09+(m.b-.5)*.62+band*.071;
-  let fringe = (1.-smoothstep(.41,1.23,r+turbulence));
-  let bubbles = textureSampleLevel(waves,waveSampler,q*5.26+.16*m.rg,lod+.71);
-  let holes = smoothstep(.21,.64,min(n.b,m.b)+fog*.29 + .23*(bubbles.a-.23));
-  let foam = clamp(fringe*holes + fog*(.14+.31*bubbles.a)
-    + max(0.,band-.54)*holes*exp(-r)*(.34+.4*m.a),0.,1.);
-  return vec2f(foam,.14+.56*m.b+.27*n.b+.45*bubbles.a);
+// White water travels out on a group of eddies and tears into lace at their edge.
+fn whitewater(p:vec2f,t:f32,footprint:f32)->vec2f{
+  let d=p-plunge-vec2f(.015,.07);
+  let ellipse=d*vec2f(.798,1.13);
+  let r=length(ellipse);
+  if(r>3.55){return vec2f(0.);}
+  let l=clamp(log2(max(.001,footprint*72.)),0.,6.);
+  let dir=ellipse/max(r,.37);
+  let tide=vec2f(-.04,-.156)*t;
+  let a=textureSampleLevel(waves,waveSampler,d*.412+tide*.55,l);
+  let spin=vec2f(-dir.y,dir.x);
+  let drift=spin*.205*(a.b-.5)+dir*.143*(a.r-.5);
+  let q=d+drift;
+  let cycle=fract(t*.61);
+  let cycle2=fract(t*.61+.5);
+  let foamDrift=dir*vec2f(.51,.73)+spin*.19*(a.b-.5);
+  let b1=textureSampleLevel(aeration,waveSampler,(q-cycle*foamDrift)*.467+tide*.36,l+.05);
+  let b2=textureSampleLevel(aeration,waveSampler,(q-cycle2*foamDrift)*.467+tide*.36,l+.05);
+  let b=mix(b1,b2,abs(cycle*2.-1.));
+  let c=textureSampleLevel(aeration,waveSampler,.915*q+.151*b.rg+tide*.86,l);
+  let pressure=cos(21.9*r-5.4*t+4.7*a.b+2.6*b.x+dir.x*1.72);
+  let push=sin(9.1*r-3.2*t+3.6*b.r+dir.y*3.);
+  let holes=smoothstep(.242,.734,.43*b.x+.36*b.y+.21*c.z-.11*pressure);
+  let veil=exp(-r*r*.877);
+  let band=1.-smoothstep(.411,1.629,r+.5*(b.r-.5)+.37*(a.b-.5)+.087*push);
+  let edge=smoothstep(.11,.81,holes+(.57*b.z+.23*c.x-.35))*.43;
+  let impact=.44*exp(-r*r*3.52);
+  let cover=impact+band*(.021+.721*holes+edge*.405)+veil*(.021+.32*c.a)+
+      max(0.,pressure-.05)*(.171+edge)*exp(-r*.83)*smoothstep(.14,.71,b.x);
+  let gleam=.071*pressure+.14*push+.083*(a.b-.5);
+  return vec2f(clamp(cover,0.,1.),.41+.64*holes+.29*c.a+.18*b.x+gleam);
 }
 
 fn driftingLeaf(p: vec2f, t: f32, footprint: f32, col: vec3f) -> vec3f {
@@ -786,12 +557,20 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
   var water = mix(volume,reflection+lobe*farFacet,fresnel)+vec3f(.94,.89,.68)*glint*brightSky;
   let facetMask = smoothstep(.025,.28,eye.y)*smoothstep(.2,1.65,eye.y);
   let glints=(.88+.91*sunlit)*(1.-.58*shelter)*(.41+1.17*shafts)*(.42+.58*lowView);
-  water += whiteLight * (.12 + through) * farFacet*facetMask*glints + meniscus;
+  let aerated=p.xz-plunge;
+  let zone=exp(-dot(aerated*vec2f(.36,.311),aerated*vec2f(.36,.311)));
+  let shadeZone=exp(-dot(aerated*vec2f(.211,.222),aerated*vec2f(.211,.222)));
+  let waterDepth=mix(volume,min(volume,vec3f(.019,.056,.032)),shadeZone);
+  let trappedAir=vec3f(.0076,.028,.0214)*zone*(1.03+.32*shafts+.313*n.z);
+  let deep=vec3f(.0031,.0054,.0073)*shadeZone;
+  water=mix(water,water-(volume-waterDepth)*(1.-fresnel),shadeZone);
+  water+=trappedAir+deep;
+  water += whiteLight * (.12 + through) * farFacet*facetMask*glints*(1.-shadeZone*.85) + meniscus*(1.-.96*shadeZone);
   let footprint = max(length(du),length(dv));
   let foam = whitewater(p.xz,t,footprint);
-  let froth = airFog(vec3f(.164,.302,.287)*foam.y,dist);
+  let froth = airFog(vec3f(.161,.257,.222)*foam.y,dist);
   water = mix(water,froth,foam.x);
-  water = driftingLeaf(p.xz,t,footprint,water);
+  if (shadeZone<.39){water = driftingLeaf(p.xz,t,footprint,water);}
   let beyond = max(smoothstep(19.,22.,abs(p.x)),smoothstep(28.,35.,abs(p.z)));
   water = mix(water,vec3f(.011,.027,.02),beyond);
   if (contact.x<.999 || contact.y>.003) {
@@ -867,7 +646,7 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
 
 export function createWater(device) {
   const module = device.createShaderModule({ label:'Falls, spray and pool', code:shader });
-  const fields = makeFields(device);
+  const fields = makeFields(device), foam=makeFoam(device);
   const waveSampler = device.createSampler({
     addressModeU:'repeat', addressModeV:'repeat',
     minFilter:'linear', magFilter:'linear', mipmapFilter:'linear', maxAnisotropy:4
@@ -878,7 +657,8 @@ export function createWater(device) {
   const shared = device.createBindGroupLayout({entries:[
     { binding:0, visibility:both, buffer:{type:'uniform'} },
     { binding:1, visibility:frag, sampler:{type:'filtering'} },
-    { binding:2, visibility:frag, texture:{sampleType:'float'} }
+    { binding:2, visibility:frag, texture:{sampleType:'float'} },
+    { binding:3, visibility:frag, texture:{sampleType:'float'} }
   ]});
   const images = device.createBindGroupLayout({entries:[
     { binding:0, visibility:frag, sampler:{type:'filtering'} },
@@ -928,7 +708,8 @@ export function createWater(device) {
     const group = device.createBindGroup({layout:shared,entries:[
       {binding:0,resource:{buffer}},
       {binding:1,resource:waveSampler},
-      {binding:2,resource:fieldView}
+      {binding:2,resource:fieldView},
+      {binding:3,resource:foam.createView()}
     ]});
     return {data,buffer,group};
   });
@@ -936,12 +717,13 @@ export function createWater(device) {
   let haveShadows = false;
   function translucent(pass, above) {
     pass.setPipeline(above ? upperRibbons : ribbons);
-    pass.draw(6*14*44,above?3:2,0,above?0:1);
-    pass.draw(6*2*44,29,0,3);
+    pass.draw(6*48*80,above?4:3,0,above?0:1);
+    pass.draw(6*3*80,65,0,4);
     pass.setPipeline(above ? upperCrest : crest);
-    pass.draw(6*320*40);
+    pass.draw(6*304*54);
+    pass.draw(6*19*26,37,0,1);
     pass.setPipeline(above ? upperSpray : spray);
-    pass.draw(6,10700);
+    pass.draw(6,35667);
   }
   return {
     resize({scene,depth,mirror,dMirror=depth,sunMap,width=scene.width,height=scene.height}) {
@@ -979,7 +761,7 @@ export function createWater(device) {
       if (mirrored !== (views[0].data[55]>=0)) return;
       pass.setPipeline(core);
       pass.setBindGroup(0,views[mirrored ? 1 : 0].group);
-      pass.draw(6*14*44,1);
+      pass.draw(6*48*80,1);
       // From below, resolve the spray into the scene before refraction.
       // From above, it belongs in front of the reflected water surface.
       translucent(pass,false);
@@ -997,7 +779,7 @@ export function createWater(device) {
     },
     destroy() {
       for (const {buffer} of views) buffer.destroy();
-      fields.destroy();
+      fields.destroy();foam.destroy();
       sourceGroup = null;
     }
   };

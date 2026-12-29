@@ -12,7 +12,7 @@ let ready=false,clean=false,muted=true,quality=2,time=7,raf=0,stamp=0,backlog=0;
 let idleTimer,fadeTimer,audioAt=0,showError=false,drag=null,locked=false;
 let pinch=null;
 const coarse=matchMedia('(pointer:coarse)').matches;
-const sceneFiles={falls:['geometry','shading','skylight','navigation'],lake:['photo','surroundings']};
+const sceneFiles={falls:['geometry','shading','skylight','navigation'],lake:['geometry','shading','lakeWorld','lakeMaterials']};
 const loads={falls:0,lake:0},amount={};
 const setIcon=(id,sym)=>$(id).querySelector('use').setAttribute('href','#i-'+sym);
 const label=(id,title,shortcut)=>{$(id).title=title+' ('+shortcut+')';$(id).setAttribute('aria-label',title)};
@@ -24,8 +24,7 @@ function progress(scene,p){
   $('fill').style.transform='scaleX('+Math.max(.02,q)+')';
   $('status').textContent=(q>.98?'绘制首帧':q>.73?'准备光影':scene==='falls'?'载入峡谷':'载入湖面')+'　'+Math.floor(q*100)+'%';
 }
-function read(id){
-  const scene=sceneFiles.lake.includes(id)?'lake':'falls';
+function read(id,scene='falls'){
   const names=sceneFiles[scene];
   return asset(id,n=>{
     amount[id]=n;
@@ -103,7 +102,7 @@ function loop(now){
 function stop(){
   drag=null;pinch=null;walk.stop();
   $('pad').firstElementChild.style.transform='';
-  if(document.pointerLockElement)document.exitPointerLock();
+  if(document.pointerLockElement===view)document.exitPointerLock();
 }
 async function startField(){
   if(field)return;
@@ -126,7 +125,8 @@ async function startField(){
 async function startLake(){
   if(lake)return;
   if(!lakeJob)lakeJob=new Promise((resolve,reject)=>{
-    window.readWaterAsset=name=>sceneFiles.lake.includes(name)?read(name):Promise.reject(Error('未知湖景资源'));
+    window.readWaterAsset=name=>sceneFiles.lake.includes(name)?read(name,'lake'):Promise.reject(Error('未知湖景资源'));
+    window.lakeCompiled=p=>progress('lake',.727+Math.min(1,Math.max(0,p))*.25);
     const fail=setTimeout(()=>reject(Error('湖景载入超时，请重试。')),115000);
     frame.onload=async()=>{
       try{
@@ -147,7 +147,7 @@ async function startLake(){
   await lakeJob;
 }
 function focus(){
-  if(page==='lake')frame.contentWindow.focus();else view.focus({preventScroll:true});
+  if(page==='lake'){frame.contentWindow.focus();frame.contentDocument?.getElementById('view')?.focus({preventScroll:true})}else view.focus({preventScroll:true});
 }
 async function switchTo(dest){
   if(!first&&dest===page&&!showError){reveal();focus();return}
@@ -211,17 +211,17 @@ async function fullscreen(){
 function help(){
   if(guide.open){guide.close();return}
   stop();if(page==='lake')lake?.pause(true);
-  $('intro').textContent=page==='falls'?(coarse?'用左侧摇杆移动，右侧滑动环顾。点上下箭头升高或潜入水中。':'沿溪飞到瀑布前，潜入水下，再抬头看看树冠的倒影。'):'轻点水面泛起波纹，按住蓄力。等圆圈快满时松开，让石子跳得更远。';
-  $('look').textContent=page==='lake'?'按住拖动':'按住拖动，双击锁定鼠标';
+  $('intro').textContent=page==='falls'?(coarse?'用左侧摇杆移动，右侧滑动环顾。点上下箭头升高或潜入水中。':'沿溪飞到瀑布前，潜入水下，再抬头看看树冠的倒影。'):'绕过湖心的倒木，潜入清水看树根和沉木。面朝湖面长按蓄力，松开打水漂。';
+  $('look').textContent='按住拖动，双击锁定鼠标';
   $('extra').textContent=page==='lake'?'打水漂':'拉近 / 拉远';
   $('how').textContent=page==='lake'?'长按水面或 Enter':'鼠标滚轮';
-  $('liftTitle').textContent=page==='falls'?'上升 / 下潜':'升高 / 降低';
+  $('liftTitle').textContent='上升 / 下潜';
   if(coarse){
     $('look').textContent='单指拖动';
-    $('moveTip').textContent=page==='falls'?'左下摇杆':'双指缩放或平移';
-    $('liftTip').textContent=page==='falls'?'右下箭头':'双指上下平移';
+    $('moveTip').textContent='左下摇杆';
+    $('liftTip').textContent='右下箭头';
     $('how').textContent=page==='falls'?'双指缩放':'长按水面后松开';
-    $('tourTip').textContent='左下播放 / 顶部回转键';
+    $('tourTip').textContent='左侧播放 / 顶部回转键';
     $('switchTip').textContent='左上场景名';
     $('audioTip').textContent='右上角按钮';
     $('hideTip').textContent='下方按钮 / 轻点画面恢复';
@@ -253,6 +253,7 @@ function shortcut(e){
   }
   if(code==='Escape'){
     if(clean)hide(false);
+    if(page==='lake'&&frame.contentDocument?.pointerLockElement)frame.contentDocument.exitPointerLock();
     if(walk.touring&&page==='falls'||lake?.touring&&page==='lake')play();
     stop();reveal();e.preventDefault();e.stopImmediatePropagation();return;
   }

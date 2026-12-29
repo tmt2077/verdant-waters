@@ -36,6 +36,7 @@ fn noise(p:vec2f)->f32{
   let i=floor(p); let a=fract(p); let w=a*a*(3.-2.*a);
   return mix(mix(hash(i),hash(i+vec2f(1,0)),w.x),mix(hash(i+vec2f(0,1)),hash(i+vec2f(1)),w.x),w.y);
 }
+fn clamp01(v:f32)->f32{return clamp(v,0.,1.);}
 fn falloff(q:vec3f)->f32 {return exp(-dot(q,q));}
 fn world(uv:vec2f,z:f32)->vec3f{
   let v=f.inverse*vec4f(2.*uv.x-1.,1.-2.*uv.y,z,1);
@@ -268,6 +269,42 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
   if(p.y<0.){
     c*=vec3f(.81,1.,.88);
   }
+  // Skylight entering through the notch and broad, cool light reflected by the pool.
+  // Keep exposed wet faces distinct from the drier, moss-covered ledges.
+  let delta=p-vec3f(-1.65,2.46,-15.88);
+  let pocket=falloff(delta/vec3f(5.65,5.63,5.13))*smoothstep(-.25,.17,p.y);
+  let wall=falloff(delta/vec3f(2.53,4.78,2.68));
+  let bankLeft=falloff((p-vec3f(-3.15,2.57,-13.63))/vec3f(1.57,3.73,3.71));
+  let lamp=normalize(vec3f(-1.76,5.97,-11.93)-p);
+  let skyGap=clamp01(dot(lamp,N));
+  let mistBlue=vec3f(.95,1.01,1.014);
+  let cauldron=falloff((p-vec3f(-1.58,.48,-15.71))/vec3f(2.04,1.69,2.56));
+  let side=clamp01(dot(N,normalize(vec3f(-1.63,2.16,-15.)-p)));
+  let reflected=vec3f(.57,.98,.955)*cauldron*(.035+.135*side);
+  let rain=clamp(.24+.73*dapple+.37*ao,.11,1.2);
+  let irradiance=(.34+.57*skyGap+.2*side)*(.34+.9*rain)*(.46+.8*ao);
+  if(leaf){
+    let wetEdge=clamp01(dot(N,normalize(lamp+V)));
+    let leafPattern=smoothstep(.09,.59,seed*.57+.24*dapple+.19*mt.g);
+    let chlor=vec3f(.881,1.008,.77)*(.081+.071*leafPattern+.57*bankLeft);
+    let thinLight=abs(dot(N,lamp))*.91+.2;
+    c+=(base*chlor*thinLight*(.69+.97*dapple)+vec3f(.055,.079,.094)*pow(wetEdge,16.5)*(.62+.95*mLum))*pocket;
+    c+=base*reflected;
+  }else if(mat.kind==0.){
+    let uncovered=dot(sampleColor.rgb,vec3f(.222,.619,.159));
+    let relief=clamp(.74+.51*tn.y,.28,1.16);
+    let film=clamp((.476*wall+.66*pocket)*(.17+mossWeight+.39*wet),0.,.92);
+    let dampRock=mix(vec3f(.039,.046,.053),vec3f(.205,.203,.185),min(1.,uncovered*2.32))*(.32+golden.r*1.56);
+    let cracks=smoothstep(.18,.54,mt.r*.46+golden.g*.86+.57*noise(p.xy*2.3+p.z*.91));
+    let bare=clamp(.41+.65*wall-.47*cracks-.46*max(0.,n0.y),.08,1.);
+    let fresh=mix(base,dampRock,bare);
+    let angle=pow(clamp01(dot(tn,normalize(lamp+V))),13.);
+    let wetLight=mistBlue*(.059+.44*irradiance+.063*side)+reflected;
+    c=mix(c,(fresh*wetLight*relief+mistBlue*(angle*(.016+.075*mt.g)+.028*fresnel)*wet),film);
+  }else{
+    c+=pocket*base*(.031+.24*irradiance)*mistBlue;
+  }
+  c+=(vec3f(.0039,.00505,.0063)*pocket+vec3f(.0048,.007,.0072)*wall)*(.39+.83*ao);
   let density=1.-exp(-f.tune.z*d*d);
   let veil=vec3f(.251,.354,.329)*(.086+.79*ao+drift*.11);
   return vec4f(mix(c,veil,density),1.);

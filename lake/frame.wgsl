@@ -1,0 +1,86 @@
+// Shared pinhole camera, two shadow volumes and the surface spectrum.
+struct Frame {
+  vp:mat4x4f, invVP:mat4x4f, mirrorVP:mat4x4f,
+  sunVP:mat4x4f, nearVP:mat4x4f,
+  eye:vec4f, sun:vec4f, screen:vec4f, tune:vec4f, water:vec4f, shade:vec4f
+}
+@group(0) @binding(0) var<uniform> f:Frame;
+@group(0) @binding(1) var tiled:sampler;
+@group(0) @binding(2) var farZ:texture_depth_2d;
+@group(0) @binding(3) var nearZ:texture_depth_2d;
+@group(0) @binding(4) var compare:sampler_comparison;
+@group(0) @binding(5) var waves:texture_2d<f32>;
+@group(0) @binding(6) var shale:texture_2d<f32>;
+@group(0) @binding(7) var shaleN:texture_2d<f32>;
+@group(0) @binding(8) var moss:texture_2d<f32>;
+@group(0) @binding(9) var mossN:texture_2d<f32>;
+const PI=3.14159265359;
+const invIndex=.75018755;
+const index2=1.776889;
+fn sat(x:f32)->f32{return clamp(x,0.,1.);}
+fn sq(x:f32)->f32{return x*x;}
+fn bell(x:f32)->f32{return exp(-x*x);}
+fn spot(v:vec2f)->f32{return exp(-dot(v,v));}
+fn lum(x:vec3f)->f32{return dot(x,vec3f(.299,.587,.114));}
+fn hash(p:vec2f)->f32{
+  var a=fract(p.xyx*vec3f(.1031,.1030,.0973));
+  a+=dot(a,a.yzx+33.33);
+  return fract((a.x+a.y)*a.z);
+}
+fn noise(uv:vec2f)->f32{return textureSampleLevel(waves,tiled,uv,0.).b;}
+fn jitter(p:vec2f)->f32{
+  return fract(52.982*fract(dot(floor(p)+vec2f(f.screen.w%32.)*5.588238,vec2f(.06711056,.00583715))));
+}
+fn world(uv:vec2f,z:f32)->vec3f{
+  let p=f.invVP*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),z,1.);
+  return p.xyz/p.w;
+}
+fn sunMap(m:mat4x4f,p:vec3f)->vec3f{
+  let c=m*vec4f(p,1.);
+  return c.xyz*vec3f(.5,-.5,1.)+vec3f(.5,.5,0.);
+}
+fn sunFast(p:vec3f)->f32{
+  let t=sunMap(f.sunVP,p);
+  if(any(t.xy<vec2f(0.))||any(t.xy>vec2f(1.))){return 1.;}
+  return textureSampleCompareLevel(farZ,compare,t.xy,t.z-.000071);
+}
+fn sunlight(p:vec3f,n:vec3f,foliage:f32)->f32{
+  let bias=mix(.000048,.000013,foliage);
+  let p1=p+n*mix(.012,.0025,foliage);
+  let a=sunMap(f.sunVP,p1);
+  let b=sunMap(f.nearVP,p+mix(.0021,.00062,foliage)*n);
+  var farLight=1.;
+  if(all(a.xy>=vec2f(.001))&&all(a.xy<vec2f(.999))){
+    let d=vec2f(.58/4096.);
+    farLight=.25*(
+      textureSampleCompareLevel(farZ,compare,a.xy+d,a.z-bias)+
+      textureSampleCompareLevel(farZ,compare,a.xy-d,a.z-bias)+
+      textureSampleCompareLevel(farZ,compare,a.xy+vec2f(d.x,-d.y),a.z-bias)+
+      textureSampleCompareLevel(farZ,compare,a.xy+vec2f(-d.x,d.y),a.z-bias));
+  }
+  let blend=1.-smoothstep(.453,.487,max(abs(b.x-.5),abs(b.y-.5)));
+  if(blend<.001){return farLight;}
+  let d=vec2f(.61/2048.);
+  let z=b.z-bias*.33;
+  let direct=.25*(
+    textureSampleCompareLevel(nearZ,compare,b.xy+d,z)+
+    textureSampleCompareLevel(nearZ,compare,b.xy-d,z)+
+    textureSampleCompareLevel(nearZ,compare,b.xy+vec2f(d.x,-d.y),z)+
+    textureSampleCompareLevel(nearZ,compare,b.xy+vec2f(-d.x,d.y),z));
+  return mix(farLight,direct,blend);
+}
+fn skyColor(view:vec3f)->vec3f{
+  let cosine=sat(dot(view,f.sun.xyz));
+  let h=sat(view.y);
+  let halo=pow(cosine,10.);
+  let a=view.xz/(h+.067)*.069+vec2f(.00082*f.eye.w,0.);
+  let clouds=smoothstep(.44,.79,noise(a)*.69+noise(a*2.71)*.23+noise(a*6.77)*.08);
+  var sky=mix(vec3f(.49,.655,.81),vec3f(.059,.202,.39),sqrt(h));
+  sky=mix(sky,vec3f(1.26,1.31,1.29),clouds*smoothstep(.03,.27,h)*.67);
+  return sky+vec3f(1.,.936,.706)*(halo*.55+pow(cosine,89.)*1.47+smoothstep(.99972,.99996,cosine)*8.2);
+}
+struct ScreenVert{ @builtin(position) pos:vec4f, @location(0) uv:vec2f }
+@vertex fn plane(@builtin(vertex_index) k:u32)->ScreenVert{
+  let q=vec2f(f32((k<<1u)&2u),f32(k&2u));
+  return ScreenVert(vec4f(q*vec2f(2,-2)+vec2f(-1,1),0,1),q);
+}

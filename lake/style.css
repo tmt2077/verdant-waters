@@ -50,5 +50,31 @@ dialog{padding:24px}dialog dd,dialog dt{font-size:14px}}
   #hud:not(.minimal):has(#stone:not([hidden])) #tip{display:none}
   #hud:not(.minimal):has(#stone:not([hidden])) #stone{bottom:calc(max(env(safe-area-inset-bottom),20px) + 55px)}
 }
-
-@media(max-width:465px){#stone{bottom:calc(13px + env(safe-area-inset-bottom))}}
+#status:not(.failed) p::after{content:"";display:block;width:100%;height:1px;margin-top:14px;transform:scaleX(var(--loaded,0));transform-origin:left;background:#def7fb;transition:transform .3s ease}
+#pilot{pointer-events:none;display:none;position:absolute;inset:0}
+#joystick,#dive{position:absolute;touch-action:none;pointer-events:auto}
+#joystick{left:max(20px,env(safe-area-inset-left));bottom:max(26px,env(safe-area-inset-bottom));width:91px;aspect-ratio:1;border-radius:50%;border:1px solid #ebffff5e;display:grid;place-items:center;background:#072f4338;backdrop-filter:blur(5px)}
+#stick{display:block;width:34px;aspect-ratio:1;border:1px solid #efffff66;background:#e4fcff5e;box-shadow:0 1px 9px #0d2d391f;border-radius:50%;pointer-events:none}
+#dive{right:max(19px,env(safe-area-inset-right));bottom:max(25px,env(safe-area-inset-bottom));display:grid;gap:7px}
+#dive button{touch-action:none;background:#0b283f55}
+#dive button:active{background:#12344bba}
+.locked #view{cursor:none}
+.locked #hud::after{content:"";position:absolute;left:50%;top:50%;width:3px;aspect-ratio:1;border-radius:50%;background:#edfaffad;transform:translate(-50%,-50%);box-shadow:0 0 3px #092431}
+@media(pointer:coarse),(any-pointer:coarse){
+  #pilot{display:block}
+  #tip{display:none}
+  #hud nav{left:50%;right:auto;bottom:auto;top:max(env(safe-area-inset-top),14px);transform:translateX(-50%);margin-right:0}
+  #hud.visible nav,#hud.pinned nav,nav:has(:focus-visible){transform:translateX(-50%)}
+  #hud:not(.minimal):has(#stone:not([hidden])) #stone{bottom:max(29px,env(safe-area-inset-bottom))}
+  #stone{padding:10px 15px;font-size:14px}
+}
+@media(max-width:425px) and (pointer:coarse){
+  #hud nav{top:max(calc(env(safe-area-inset-top) + 57px),65px)}
+  #joystick{width:82px}
+  #score{top:18%}
+}
+@media(max-width:345px){
+  #joystick{width:74px;left:10px}
+  #dive{right:10px}
+  #stone{padding:10px 11px}
+}

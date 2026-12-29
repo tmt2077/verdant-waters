@@ -11,7 +11,7 @@
 <body>
 <main id="world">
   <canvas id="view" tabindex="0" aria-label="雾栖湖实时场景。拖动环顾，轻点水面激起波纹，长按打水漂，按 R 复位，按问号查看操作。"></canvas>
-  <section id="status" role="status"><svg viewBox="0 0 64 42" aria-hidden="true"><ellipse cx="32" cy="26" rx="29" ry="10"/><ellipse cx="32" cy="26" rx="17" ry="5"/><path d="M32 3v12"/></svg><p>正在铺开湖面</p></section>
+  <section id="status" role="status"><svg viewBox="0 0 64 42" aria-hidden="true"><ellipse cx="32" cy="26" rx="29" ry="10"/><ellipse cx="32" cy="26" rx="17" ry="5"/><path d="M32 3v12"/></svg><p>正在进入雾栖湖</p></section>
   <div id="hud" hidden>
     <p id="tip">轻点水面起涟漪<span></span>长按打水漂</p>
     <button id="stone" type="button" title="打水漂 (Enter)" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16c-3 4 21 4 18 0M6 13c-4 3 16 3 12 0"/><ellipse cx="12" cy="7" rx="4.6" ry="2.2" transform="rotate(-25 12 7)"/></svg>打水漂</button>
@@ -26,16 +26,24 @@
     <div id="charge" hidden><svg viewBox="-31 -31 62 62"><circle class="track" cx="0" cy="0" r="26"/><circle id="meter" cx="0" cy="0" r="26" pathLength="100"/></svg></div>
     <output id="score" aria-live="polite"></output>
   </div>
+  <div id="pilot" hidden>
+    <div id="joystick" aria-label="触屏移动摇杆"><span id="stick"></span></div>
+    <div id="dive">
+      <button id="rise" type="button" aria-label="升高"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 14 7-7 7 7M12 7v12"/></svg></button>
+      <button id="sink" type="button" aria-label="下潜"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 10 7 7 7-7M12 17V5"/></svg></button>
+    </div>
+  </div>
   <dialog id="guide" aria-labelledby="heading">
     <form method="dialog">
       <button aria-label="关闭" class="close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
       <h1 id="heading">雾栖湖</h1>
-      <p>按住水面，等白圈蓄满时松开，试试让石子跳得更远。</p>
+      <p>绕过湖心的倒木，潜到树根下看看。回到水面后长按蓄力，等圆环满时松开打水漂。</p>
       <dl>
         <dt>环顾</dt><dd>拖动鼠标或单指滑动</dd>
-        <dt>前进与后退</dt><dd>滚轮或双指缩放</dd>
-        <dt>移动</dt><dd>W A S D 或双指平移</dd>
-        <dt>升高与下降</dt><dd>空格与 Shift</dd>
+        <dt>锁定鼠标</dt><dd>双击进入，Esc 退出</dd>
+        <dt>前进与后退</dt><dd>滚轮或双指开合</dd>
+        <dt>移动</dt><dd>W A S D 或触屏摇杆</dd>
+        <dt>升高与下降</dt><dd>空格与 Shift，或上下箭头按钮</dd>
         <dt>打水漂</dt><dd>长按水面或按 Enter</dd>
         <dt>自动漫游</dt><dd>P</dd>
         <dt>原始视角</dt><dd>R</dd>

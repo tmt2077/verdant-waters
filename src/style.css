@@ -75,7 +75,7 @@ body.idle #overlay>.tools,body.idle #overlay>.switch,body.idle #overlay>#tour{op
 #pad div{width:43px;height:43px;border-radius:50%;background:#ffffff68;border:1px solid #ffffffa3}
 .lift{flex-direction:column;gap:10px}.lift button{width:48px;height:48px;touch-action:none}
 body[data-scene=falls] #tour{bottom:calc(var(--gap) + 122px + env(safe-area-inset-bottom));height:37px;font-size:13px}
-body[data-scene=lake] #tour{bottom:calc(var(--gap) + env(safe-area-inset-bottom))}
+body[data-scene=lake] #tour{bottom:calc(var(--gap) + env(safe-area-inset-bottom) + 127px);height:37px;font-size:13px}
 }
 @media(max-width:720px){:root{--gap:12px}
 .switch,.tools{height:43px;padding:3px}
@@ -85,8 +85,8 @@ svg{width:19px;height:19px}.tip span.desktop{display:none}#overlay .tip:has(.des
 dialog{padding:24px}dd,dt{padding:8px 0}dl{font-size:13px}
 }
 @media(max-width:465px){.switch button{gap:4px;padding:0 9px}.tools button{width:33px}
-body[data-scene=lake] #tour{bottom:calc(var(--gap) + env(safe-area-inset-bottom) + 53px)}
+@media(pointer:fine){body[data-scene=lake] #tour{bottom:calc(var(--gap) + env(safe-area-inset-bottom) + 54px)}}
 }
 @media(max-width:365px){.switch svg{display:none}.tools button{width:30px}}
-@media(max-height:425px){:root{--gap:11px}#pad{width:90px;height:90px}.lift button{width:42px;height:42px}body[data-scene=falls] #tour{bottom:calc(106px + env(safe-area-inset-bottom))}.mark{display:none}.bar{margin-top:19px}}
+@media(max-height:425px){:root{--gap:11px}#pad{width:90px;height:90px}.lift button{width:42px;height:42px}body[data-scene=falls] #tour, body[data-scene=lake] #tour{bottom:calc(116px + env(safe-area-inset-bottom))}.mark{display:none}.bar{margin-top:19px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
