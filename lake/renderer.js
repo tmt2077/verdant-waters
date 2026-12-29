@@ -147,10 +147,13 @@ export async function openLake(canvas,progress=()=>{}) {
   // Specialize the existing shader for frequently drawn materials. Build in
   // the background and keep the full shader as the fallback, including ID
   // and shadow passes. No texture or lighting instructions change.
-  const specialized=[],resolved=[];
-  const canopyDepth=[];
+  const group=()=>({specialized:[],resolved:[],canopyDepth:[]});
+  const colorPass=group(),surveyPass=group();
   const terrainLayout=device.createPipelineLayout({bindGroupLayouts:[common,matLayout]});
-  async function specialize(materialKind){
+  async function specialize(materialKind,survey=false){
+    const {specialized,resolved,canopyDepth}=survey?surveyPass:colorPass;
+    const targets=survey?[{format:HDR},{format:'r16uint'}]:[{format:HDR}];
+    const entryPoint=survey?'sampleGround':'ground';
     const constants={materialKind};
     const geometry={
       layout:terrainLayout,
@@ -160,7 +163,7 @@ export async function openLake(canvas,progress=()=>{}) {
     const standard={format:Z,depthWriteEnabled:true,depthCompare:'less'};
     const solid=device.createRenderPipelineAsync({
       ...geometry,label:'Lake material '+materialKind,
-      fragment:{module:terrain,entryPoint:'ground',targets:[{format:HDR}],constants},
+      fragment:{module:terrain,entryPoint,targets,constants},
       depthStencil:standard
     });
     if((materialKind===5||materialKind===28)&&!shared.mobile){
@@ -169,12 +172,12 @@ export async function openLake(canvas,progress=()=>{}) {
       const [plain,visible,depth]=await Promise.all([solid,
         device.createRenderPipelineAsync({
           ...geometry,label:'Visible material '+materialKind,
-          fragment:{module:terrain,entryPoint:'ground',targets:[{format:HDR}],constants:{...constants,maskedDepth:1}},
+          fragment:{module:terrain,entryPoint,targets,constants:{...constants,maskedDepth:1}},
           depthStencil:{format:Z,depthWriteEnabled:false,depthCompare:'equal'}
         }),
         device.createRenderPipelineAsync({
           ...geometry,label:'Fir coverage',
-          fragment:{module:terrain,entryPoint:materialKind===5?'pineDepth':'stemDepth',targets:[{format:HDR,writeMask:0}]},
+          fragment:{module:terrain,entryPoint:materialKind===5?'pineDepth':'stemDepth',targets:targets.map(t=>({...t,writeMask:0}))},
           depthStencil:standard
         })
       ]);
@@ -182,8 +185,9 @@ export async function openLake(canvas,progress=()=>{}) {
     }else specialized[materialKind]=await solid;
   }
   async function warmMaterials(){
-    await Promise.all([5,28,4].map(specialize));
-    for(const kind of shared.mobile?[2,0]:[2,0,1,6,11,20,21])await specialize(kind);
+    const both=kind=>Promise.all([specialize(kind),!shared.mobile&&specialize(kind,true)]);
+    await Promise.all([5,28,4].map(both));
+    for(const kind of shared.mobile?[2,0]:[2,0,1,6,11,20,21])await both(kind);
   }
   warmMaterials().catch(e=>console.warn('Lake material fallback',e.message));
   const sampledGround=pipeline('Gather terrain ID',[common,matLayout],terrain,'place','sampleGround',inputs,[HDR,'r16uint'],'write');
@@ -360,11 +364,13 @@ export async function openLake(canvas,progress=()=>{}) {
     let k=0,tris=0,calls=0,vertices=0;
     const all=state.placements;
     const cut=state===main?details?.frame:state===reflection?details?.mirror:null;
-    let current=sun?shadow:cut?.capturing?sampledGround:ground;
-    const variants=current===ground;
+    const base=cut?.capturing?sampledGround:ground;
+    const {specialized,resolved,canopyDepth}=cut?.capturing?surveyPass:colorPass;
+    let current=sun?shadow:base;
+    const variants=!sun;
     function use(part,depth=false){
       if(variants){
-        const next=(depth&&resolved[part.kind])||specialized[part.kind]||ground;
+        const next=(depth&&resolved[part.kind])||specialized[part.kind]||base;
         if(current!==next){current=next;pass.setPipeline(next);}
       }
       pass.setBindGroup(1,part.mat);

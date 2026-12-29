@@ -139,11 +139,11 @@ async function buildFieldPrograms(device,mobile){
   const sunLayout=layout([uniform(0),sampler(4),reedBinding]);
   const matLayout=layout([tex(0),tex(1),uniform(2)]);
   const postLayout=layout([tex(0),tex(1,'depth'),sampler(2),tex(3),uniform(4)]);
-  const pipeline=(name,layouts,module,vs,fs,buffers,format,depth,bias=0)=>device.createRenderPipelineAsync({
+  const pipeline=(name,layouts,module,vs,fs,buffers,format,depth,bias=0,measure=false)=>device.createRenderPipelineAsync({
     label:name,layout:device.createPipelineLayout({bindGroupLayouts:layouts}),
-    vertex:{module,entryPoint:vs,buffers},fragment:{module,entryPoint:fs,targets:(fs==='rockDepth'||fs==='leafDepth')?[{format,writeMask:0}]:format?(fs==='grade'?[{format},{format:HDR}]:fs.startsWith('sample')?[{format},{format:'r16uint'}]:[{format}]):[]},
+    vertex:{module,entryPoint:vs,buffers},fragment:{module,entryPoint:fs,targets:(fs==='rockDepth'||fs==='leafDepth')?(measure?[{format,writeMask:0},{format:'r16uint',writeMask:0}]:[{format,writeMask:0}]):format?(fs==='grade'?[{format},{format:HDR}]:fs.startsWith('sample')?[{format},{format:'r16uint'}]:[{format}]):[]},
     primitive:{topology:'triangle-list',cullMode:'none'},
-    depthStencil:depth?{format:Z,depthWriteEnabled:depth==='write',depthCompare:fs==='ground'?'less-equal':depth==='write'?'less':'always',depthBias:bias,depthBiasSlopeScale:bias?1.5:0}:undefined
+    depthStencil:depth?{format:Z,depthWriteEnabled:depth==='write',depthCompare:fs==='ground'||(!mobile&&fs==='sampleGround')?'less-equal':depth==='write'?'less':'always',depthBias:bias,depthBiasSlopeScale:bias?1.5:0}:undefined
   });
   const attr=(shaderLocation,offset,format='float32x3')=>({shaderLocation,offset,format});
   const inputs=[{arrayStride:20,attributes:[attr(0,0),attr(1,12,'snorm8x4'),attr(2,16,'float16x2')]},{arrayStride:48,stepMode:'instance',attributes:[0,1,2,3].map(i=>attr(3+i,12*i))}];
@@ -163,21 +163,32 @@ async function buildFieldPrograms(device,mobile){
   // A desktop colour pass consumes the matching depth mask. Tile-based
   // devices use the ordinary single-pass path and test alpha in colour.
   const variantLayout=device.createPipelineLayout({bindGroupLayouts:[globalLayout,matLayout]});
-  async function specialize(maskedDepth){
+  async function specialize(maskedDepth,measure=false){
+    const targets=measure?[{format:HDR},{format:'r16uint'}]:[{format:HDR}];
     const variants=[];
     await Promise.all([0,2,1,5,4].map(async materialKind=>{
       const constants={materialKind};
       variants[materialKind]=await device.createRenderPipelineAsync({
         label:'Ravine material '+materialKind,layout:variantLayout,
         vertex:{module:terrain,entryPoint:'place',buffers:inputs,constants},
-        fragment:{module:terrain,entryPoint:'ground',targets:[{format:HDR}],constants:{...constants,maskedDepth:+maskedDepth}},
+        fragment:{module:terrain,entryPoint:measure?'sampleGround':'ground',targets,constants:{...constants,maskedDepth:+maskedDepth}},
         primitive:{topology:'triangle-list',cullMode:'none'},
         depthStencil:{format:Z,depthWriteEnabled:!maskedDepth,depthCompare:maskedDepth?'equal':'less-equal'}
       });
     }));
-    programs.variants=variants;
+    if(measure)programs.measured=variants;
+    else programs.variants=variants;
   }
-  specialize(!mobile).catch(e=>console.warn('Ravine material fallback',e.message));
+  // Keep the normal depth and specialization paths on visibility frames.
+  // The only extra output is the existing r16uint instance attachment.
+  specialize(!mobile).then(async()=>{
+    if(mobile)return;
+    [programs.rockID,programs.leafID]=await Promise.all([
+      pipeline('Survey terrain depth',[globalLayout,matLayout],terrain,'place','rockDepth',inputs,HDR,'write',0,true),
+      pipeline('Survey leaf depth',[globalLayout,matLayout],terrain,'place','leafDepth',inputs,HDR,'write',0,true)
+    ]);
+    await specialize(true,true);
+  }).catch(e=>console.warn('Ravine material fallback',e.message));
   return programs;
 }
 // Common material archives are keyed by range in graphics.image, so the
@@ -342,12 +353,13 @@ export async function openField(canvas,read,progress=()=>{}){
     let k=reserve,tris=0;
     const all=state.placements;
     const cut=state===main?details?.frame:state===reflection?details?.mirror:null;
-    let current=prime?rockDepth:isSun?shadow:cut?.capturing?sampledGround:ground;
-    const variants=prime||shared.mobile&&current===ground?programs.variants:null;
+    const base=cut?.capturing?sampledGround:ground;
+    let current=prime?(cut?.capturing?programs.rockID:rockDepth):isSun?shadow:base;
+    const variants=prime?(cut?.capturing?programs.measured:programs.variants):shared.mobile&&current===ground?programs.variants:null;
     const pending=state.pending||=[];
     let n=0;
     function use(part){
-      const next=variants?.[part.kind]||ground;
+      const next=variants?.[part.kind]||base;
       if(current!==next){current=next;pass.setPipeline(next);}
     }
     function submit(part,v,i,format,count,instances,first,base){
@@ -464,14 +476,15 @@ export async function openField(canvas,read,progress=()=>{}){
       const census=cut?.measure(color,cam);
       let pass=enc.beginRenderPass({colorAttachments:census?[target(color),target(census)]:[target(color)],depthStencilAttachment:ztarget(depth)});
       pass.setPipeline(census?sampledSky:atmosphere);pass.setBindGroup(0,state.bg);pass.draw(3);
-      const mask=!census&&!shared.mobile;
+      const mask=!shared.mobile&&(!census||!!programs.measured);
       const shade=drawGeometry(pass,state,cam,false,ref,mask);pass.end();
       foliage.prepare(enc,state,cam,depth,params.detail,ref,false,planeSet(cam.vp),shared.mobile);
       pass=enc.beginRenderPass({colorAttachments:census?[target(color,'load'),target(census,'load')]:[target(color,'load')],
         depthStencilAttachment:{...ztarget(depth),depthLoadOp:'load'}});
-      if(mask)foliage.draw(pass,leafDepth,state,[HDR]);
+      const formats=census?[HDR,'r16uint']:[HDR];
+      if(mask)foliage.draw(pass,census?programs.leafID:leafDepth,state,formats);
       shade?.(pass);
-      foliage.draw(pass,census?sampledGround:ground,state,census?[HDR,'r16uint']:[HDR],!census?programs.variants:null);
+      foliage.draw(pass,census?sampledGround:ground,state,formats,census?programs.measured:programs.variants);
       if(census){
         pass.end();cut.gather(enc);
         pass=enc.beginRenderPass({colorAttachments:[target(color,'load')],depthStencilAttachment:{...ztarget(depth),depthLoadOp:'load'}});

@@ -1,19 +1,17 @@
 // The instance transforms, waterline, material groups and sky probes stay
 // in the same coordinate system when detail arrives. Only the mesh changes.
 import {asset} from './bank.js';
-import {MeshoptDecoder} from './meshopt-decoder.js';
+import {createMeshoptDecoder} from './meshopt-decoder.js';
 import library from './scans.json';
 const nil=0xffffffff;
-const unpack=async packed=>new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 const join=(a,b)=>{
  if(!a?.length)return b.slice();
  const out=new Uint32Array(a.length+b.length);
  out.set(a);out.set(b,a.length);return out;
 };
-function decodeSlice(page,buf,level){
+function decodeScan(MeshoptDecoder,meta,buf,level){
  const h=new Uint32Array(buf,0,10),f=new Float32Array(buf,40,6);
  const [magic,layer,first,count,begin,refs,groups,clusters,vl,il]=h;
- const meta=page.desc.stages[level];
  if(magic!==0x33524756||layer!==level||count+first!==meta.v||begin+refs!==meta.i||
     64+32*(groups+clusters)+vl+il!==buf.byteLength)throw Error('岩壁细节不完整');
  const off=64+32*(groups+clusters);
@@ -38,30 +36,118 @@ function decodeSlice(page,buf,level){
     index=new Uint32Array(refs);
     MeshoptDecoder.decodeIndexBuffer(new Uint8Array(index.buffer),refs,4,new Uint8Array(buf,off+vl,il));
  }
- const g=join(page.g,new Uint32Array(buf,64,groups*8)),c=join(page.c,new Uint32Array(buf,64+groups*32,clusters*8));
+ return {first,begin,vertex,index,groups:new Uint32Array(buf,64,groups*8),clusters:new Uint32Array(buf,64+groups*32,clusters*8)};
+}
+function mergeSlice(page,data,level){
+ const {first,begin,vertex,index,groups,clusters}=data,meta=page.desc.stages[level];
+ const g=join(page.g,groups),c=join(page.c,clusters);
  if(g.length!==8*meta.g||c.length!==8*meta.c)throw Error('几何层索引不一致');
  return {first,begin,vertex,index,g,gf:new Float32Array(g.buffer),c,cf:new Float32Array(c.buffer),select:new Uint8Array(meta.g)};
 }
-function uploadPage(device,page,decoded,level){
- const B=GPUBufferUsage;
- const grow=(prev,where,data,usage,label)=>{
+
+// The renderer and the worker use the same decoder and numeric conversion.
+// No page being traversed by the renderer is transferred to the worker.
+function scanWorker(createDecoder,decode){
+ const codec=createDecoder();
+ self.onmessage=async({data:{id,source,meta,level}})=>{
+   try{
+     const [raw]=await Promise.all([new Response(source.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(),codec.ready]);
+     const result=decode(codec,meta,raw,level);
+     const transfer=[raw];
+     if(result.vertex)transfer.push(result.vertex.buffer);
+     if(result.index)transfer.push(result.index.buffer);
+     self.postMessage({id,result},transfer);
+   }catch(e){self.postMessage({id,error:e.message})}
+ };
+}
+function scanReader(){
+ let worker,codec,idle,seq=0;
+ const jobs=new Map();
+ async function local({source,meta,level}){
+   codec??=createMeshoptDecoder();
+   const [raw]=await Promise.all([new Response(source.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(),codec.ready]);
+   return decodeScan(codec,meta,raw,level);
+ }
+ function fallback(){
+   worker?.terminate();worker=null;
+   for(const job of jobs.values())job.resolve(local(job));
+   jobs.clear();
+ }
+ function begin(){
+   // The application ships as one offline-capable HTML document.
+   if(!globalThis.Worker)return null;
+   const parts=['(',scanWorker.toString(),')(',createMeshoptDecoder.toString(),',',decodeScan.toString(),');'];
+   const url=URL.createObjectURL(new Blob(parts,{type:'text/javascript'}));
+   try{
+     const reader=new Worker(url,{name:'Stone geometry'});
+     reader.onmessage=({data:{id,result,error}})=>{
+       const job=jobs.get(id);if(!job)return;
+       jobs.delete(id);
+       if(error)job.reject(Error(error));else job.resolve(result);
+       if(!jobs.size)idle=setTimeout(()=>{
+         if(reader===worker&&!jobs.size){reader.terminate();worker=undefined}
+       },20000);
+     };
+     reader.onerror=e=>{e.preventDefault();fallback()};
+     reader.onmessageerror=fallback;
+     return reader;
+   }catch{return null}
+   finally{URL.revokeObjectURL(url)}
+ }
+ return (bytes,meta,level)=>{
+   clearTimeout(idle);
+   if(worker===undefined)worker=begin();
+   const task={id:++seq,source:new Blob([bytes]),meta,level};
+   if(!worker)return local(task);
+   return new Promise((resolve,reject)=>{
+     jobs.set(task.id,{...task,resolve,reject});
+     try{worker.postMessage(task)}catch{fallback()}
+   });
+ };
+}
+
+async function uploadPage(device,page,decoded,level,mobile){
+ const B=GPUBufferUsage,parts=[];
+ const {vertex,index,first,begin,...rest}=decoded;
+ function prepare(prev,where,data,usage,label){
     if(!data)return prev;
     const next=device.createBuffer({label,size:where+data.byteLength,usage:usage|B.COPY_DST|B.COPY_SRC});
-    if(where){
-       const enc=device.createCommandEncoder();
-       enc.copyBufferToBuffer(prev,0,next,0,where);
-       device.queue.submit([enc.finish()]);
-       prev.destroy();
-    }
-    device.queue.writeBuffer(next,where,data);
+    parts.push({prev,where,data,next});
     return next;
- };
- const {vertex,index,first,begin,...rest}=decoded;
- const v=grow(page.v,first*20,vertex,B.VERTEX,'Scanned frame and UV');
- const i=grow(page.i,begin*4,index,B.STORAGE,'Cluster topology');
+ }
+ // Leave every draw using the existing page until both ranges are ready.
+ // Bound the size of each JS-to-driver copy and share a submit for growth.
+ const limit=mobile?786432:1310720;
+ let v,i;
+ try{
+    v=prepare(page.v,first*20,vertex,B.VERTEX,'Scanned frame and UV');
+    i=prepare(page.i,begin*4,index,B.STORAGE,'Cluster topology');
+    let budget=limit;
+    for(const {where,data,next} of parts){
+      for(let at=0;at<data.byteLength;){
+        if(!budget){
+          await new Promise(resolve=>setTimeout(resolve,mobile?8:4));
+          budget=limit;
+        }
+        const size=Math.min(budget,data.byteLength-at);
+        device.queue.writeBuffer(next,where+at,data.buffer,data.byteOffset+at,size);
+        budget-=size;at+=size;
+      }
+    }
+    let enc;
+    for(const {where,prev,next} of parts)if(where){
+      enc??=device.createCommandEncoder();
+      enc.copyBufferToBuffer(prev,0,next,0,where);
+    }
+    if(enc)device.queue.submit([enc.finish()]);
+ }catch(e){
+    for(const part of parts)part.next.destroy();
+    throw e;
+ }
  Object.assign(page,{v,i,level,...rest});
  page.bindings=new WeakMap();
  page.bytes=(v?.size||0)+(i?.size||0);
+ for(const part of parts)part.prev?.destroy();
 }
 const program=/* wgsl */ `
 @group(0) @binding(0) var<storage,read> source:array<u32>;
@@ -78,12 +164,12 @@ export function surveyGeometry({device,mobile}){
  const maxLoad=mobile?1:2;
  const cacheLimit=mobile?95*1048576:435*1048576;
  let tasks=0,serial=0,bytes=0,generation=0;
- const decoder=MeshoptDecoder.ready;
+ const readScan=scanReader();
  const compute=device.createComputePipeline({label:'Visible cluster index compaction',layout:'auto',compute:{
     module:device.createShaderModule({label:'Virtual geometry gather',code:program}),entryPoint:'gather'}});
  const kernel=compute.getBindGroupLayout(0);
  function requestNext(){
-   if(tasks>=maxLoad||!MeshoptDecoder.supported)return;
+   if(tasks>=maxLoad||!globalThis.WebAssembly)return;
    let best=null,priority=.0;
    for(const page of pool.values()){
       if(page.loading||page.demand<=page.level||serial-page.seen>10||page.waitUntil>performance.now())continue;
@@ -106,10 +192,10 @@ export function surveyGeometry({device,mobile}){
    }
    tasks++;page.loading=true;
    (async()=>{
-      const [packed]=await Promise.all([asset(name),decoder]);
-      const raw=await unpack(packed);
-      const data=decodeSlice(page,raw,level);
-      uploadPage(device,page,data,level);
+      const packed=await asset(name);
+      const raw=await readScan(packed,desc,level);
+      const data=mergeSlice(page,raw,level);
+      await uploadPage(device,page,data,level,mobile);
       bytes+=delta;generation++;
       page.failure=0;
    })().catch(e=>{
