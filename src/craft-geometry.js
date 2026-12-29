@@ -787,7 +787,20 @@ export function monofilament(){
   return g.finish();
 }
 export function sprayBead(){
-  const g=new Form();g.material(26);g.ball([0,0,0],[.73,1.14,.73],6,4);
+  // The old spray slot is free since splatter.js draws liquid directly.
+  // Origin at the hook eye. The bend nests in the lower lip, and the
+  // hair-rig pellet sits just inside the mouth during a take.
+  const g=new Form();
+  g.material(28);
+  g.tube(t=>[.00161*(1.-cos(TAU*t)),.00161*sin(TAU*t),0],.000437,7,14,Z);
+  g.tube(t=>{
+    const s=min(1,t*1.83);
+    const a=PI*max(0,t*1.83-1.)/.83;
+    return [.00137+.00324*(1.-cos(a)),-.0082*s-.00324*sin(a),.00065*t];
+  },.000574,8,20,Z);
+  g.pole([.00785,-.0082,.00065],[.00703,-.0033,.0007],.000574,8,.00009);
+  g.material(27);
+  g.ball([.0037,-.0087,-.0007],[.0067,.0059,.0063],13,8);
   return g.finish();
 }
 

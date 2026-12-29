@@ -38,6 +38,38 @@ function sheets(vertices){
   return fins;
 }
 
+// The feeder samples the same five links used by skinning, without waiting
+// for the renderer to allocate the complete palette. This keeps the leader
+// attached in both the real and the reflected view, including on a paused frame.
+function headChain(bone){
+  const root=bone('Balance',-1,[0,.021,.056],[0,.021,.141]);
+  const collar=bone('Shoulders',root,[0,.022,.082],[0,.018,.217]);
+  const skull=bone('Skull',collar,[0,.018,.217],[0,-.014,.405]);
+  const jaw=bone('Mandible',skull,[0,-.004,.356],[0,-.029,.415]);
+  const lip=bone('Premaxilla',skull,[0,.004,.377],[0,-.006,.418]);
+  return {root,collar,skull,jaw,lip};
+}
+const oralBones=[],oralBind=new Float32Array(80),oralPalette=new Float32Array(80);
+const oralParts=headChain((name,parent,head)=>{
+  const i=oralBones.length;
+  oralBones.push({parent});
+  for(let j=0;j<3;j++)oralBind[16*i+12+j]=-head[j];
+  return i;
+});
+const oralRig={count:5,bones:oralBones,inverseBind:oralBind,parts:oralParts};
+// Inner edge of the oral ring. u=.5 is fully weighted to the mandible,
+// u=0 to the premaxilla. The half point is the centre of the aperture.
+export function koiMouth(state,upper=0){
+  poseKoi(oralRig,oralPalette,0,state);
+  const jaw=16*oralParts.jaw,lip=16*oralParts.lip,p=oralPalette,point=[0,0,0];
+  for(let i=0;i<3;i++){
+    const lo=p[jaw+12+i]-.02179*p[jaw+4+i]+.4119*p[jaw+8+i];
+    const hi=p[lip+12+i]-.01901*p[lip+4+i]+.4161*p[lip+8+i];
+    point[i]=lo+(hi-lo)*upper;
+  }
+  return point;
+}
+
 export function buildRig(vertices){
   if(!vertices?.length||vertices.length%12)throw Error('Expected the interleaved koi mesh');
   const bones=[],fins=sheets(vertices);
@@ -47,11 +79,7 @@ export function buildRig(vertices){
     bones.push({index,name,parent,head,tail});
     return index;
   }
-  const root=bone('Balance',-1,[0,.021,.056],[0,.021,.141]);
-  const collar=bone('Shoulders',root,[0,.022,.082],[0,.018,.217]);
-  const skull=bone('Skull',collar,[0,.018,.217],[0,-.014,.405]);
-  const jaw=bone('Mandible',skull,[0,-.004,.356],[0,-.029,.415]);
-  const lip=bone('Premaxilla',skull,[0,.004,.377],[0,-.006,.418]);
+  const {root,collar,skull,jaw,lip}=headChain(bone);
   const gill=[],barbel=[];
   for(const s of sides){
     gill.push(bone('Operculum'+suffix(s),skull,[.051*s,.009,.319],[.084*s,.013,.251]));
@@ -256,14 +284,18 @@ export function poseKoi(rig,out,offset,state){
   const side=clamp(steer*3.77+.79*(sin(seed*4.49)>0?1:-1),-1.,1.);
   const exit=launch?1.-smooth(.474,.843,age):0;
   const escape=launch?smooth(0.,.042,age)*exp(-age*3.11)*exit:0;
-  const scale=mode==='startle'?.89:.78;
+  const scale=mode==='startle'?(.431+.517*energy)*(.83+.17*abs(steer)):.78;
   const start=launch?side*scale*(pulse(age,.086,.051)-.77*pulse(age,.201,.065)+.33*pulse(age,.323,.096)):0;
   const flop=net?pulse(sin(1.14*time+seed),0,.206):0;
-  const kick=fight?.57+.43*cos(6.44*time+seed+sin(time*2.75)):0;
-  const dart=net?.49*flop*sin(28*time+seed):fight?.321*kick*sin(9.74*time+seed):0;
+  const action=state.strike;
+  const open=action?.open||0,extend=action?.extend||0,brake=action?.brake||0;
+  const hold=action?.hold||0,flush=action?.flush||0;
+  const kick=action?action.kick:fight?.57+.43*cos(6.44*time+seed+sin(time*2.75)):0;
+  const dart=action?action.turn:net?.49*flop*sin(28*time+seed):fight?.321*kick*sin(9.74*time+seed):0;
   // A continuous curvature response prevents snapping at the bank
   // threshold between swimming and turning.
-  const bend=clamp(steer*(.84+.28*smooth(.386,.903,abs(steer)))+start*1.72+dart,-1.68,1.68);
+  const steerGain=action?.64-.37*kick:.84+.28*smooth(.386,.903,abs(steer));
+  const bend=clamp(steer*steerGain+start*1.72+dart,-1.68,1.68);
   const t=state.phase??(time*(3.14+energy*8.48)+seed);
   const gait=t+.071*sin(time*2.35+seed)+.049*sin(t*2-seed)
     +1.31*age*exp(-age)*exit+(net?flop*sin(time*12.61+seed)*.573:0);
@@ -273,28 +305,43 @@ export function poseKoi(rig,out,offset,state){
   const cruise=(.298+.78*smooth(.028,.41,energy)+.38*energy)*ease;
   const tempo=net?.098+flop*.291:drift+(cruise-drift)*smooth(.086,.268,energy);
   const driveBody=smooth(.072,.441,energy);
-  const gain=(tempo+escape*.61+kick*.39)*(1-.241*abs(bend));
+  const gain=(tempo+escape*.61+kick*.39)*(1-.241*abs(bend))*(1-.56*brake);
   const breath=time*(3.84+.28*sin(seed*.57))+seed+.254*sin(time*1.43+seed);
   const breathScale=1+.32*energy+(net?.67:.35*kick);
-  const gape=breathScale*(.042+.954*smooth(-.45,.91,sin(breath)));
-  const pump=breathScale*(.13+.87*smooth(-.85,.82,sin(breath-1.83)));
-  const twist=net?flop*.18*sin(time*24.7):.046*kick*si;
+  const gape=breathScale*(.042+.954*smooth(-.45,.91,sin(breath)))*(1-.94*max(open,hold,extend));
+  const pump=breathScale*(.13+.87*smooth(-.85,.82,sin(breath-1.83)))*(1-.76*extend)+flush*1.94;
+  const twist=net?flop*.18*sin(time*24.7):.046*kick*si+(action?.twist||0);
   const rootRoll=-.059*bend+.012*sin(.93*time+seed)+.015*si*gain+twist;
   hinge(rig,out,offset,root,.008*cos(time*1.63+seed),.019*gain*(co-.21*si),rootRoll);
   hinge(rig,out,offset,collar,-.044*tilt-.012*start,.118*bend-.009*si*gain,-.024*bend);
-  hinge(rig,out,offset,skull,-.045*tilt-.0057*gape,.163*bend-.015*co*gain,.026*bend);
-  hinge(rig,out,offset,jaw,.086*gape,.0049*sin(time*2+seed),0);
-  hinge(rig,out,offset,lip,-.045*gape,0,0);
+  const shake=action?.shake||0;
+  hinge(rig,out,offset,skull,-.045*tilt-.0057*gape-.047*open+.046*shake,
+    .163*bend-.015*co*gain+.111*shake,.026*bend);
+  // In carp, protrusion and gape are independent. First extend the oral
+  // tube, then drop the mandible. Sorting also uses closed-mouth protraction.
+  hinge(rig,out,offset,jaw,.086*gape+.386*open+.049*hold,.0049*sin(time*2+seed),0);
+  hinge(rig,out,offset,lip,-.045*gape-.123*open,0,0);
+  if(extend>0){
+    const b=offset+16*skull;
+    for(let i=0;i<3;i++){
+      out[offset+16*lip+12+i]+=extend*(.0341*out[b+8+i]-.0063*out[b+4+i]);
+      out[offset+16*jaw+12+i]+=extend*((.0253+.0071*open)*out[b+8+i]-.0038*out[b+4+i]);
+    }
+  }
+  if(rig===oralRig)return out;
   for(let i=0;i<2;i++){
     const s=sides[i];
     hinge(rig,out,offset,gill[i],.006*pump,-s*.046*pump,-s*.011*pump);
-    hinge(rig,out,offset,barbel[i],-.089*gape+.057*si,-s*(.132+.121*sin(breath*.93+s)+.11*energy),s*.111*cos(time*3.26+.53*s));
+    hinge(rig,out,offset,barbel[i],-.089*gape+.057*si+.197*open-.153*flush,-s*(.132+.121*sin(breath*.93+s)+.11*energy),s*.111*cos(time*3.26+.53*s));
   }
   let prev=0,vertical=0,bank=0;
   for(let j=0;j<midline.length;j++){
     const row=midline[j],tail=row[4];
     const sway=row[0]*co+row[1]*si+row[2]*c2+row[3]*s2;
-    const yaw=-gain*sway-bend*tail;
+    // C-starts sweep the entire axis. An S-start has a delayed tail bend
+    // of opposite sign. A short travelling counterstroke straightens both.
+    const wave=(action?.reverse||0)*smooth(.23,.781,tail);
+    const yaw=-gain*sway-bend*tail+wave;
     const pitch=(.118*tilt+.024*sin(gait-.46*j)+.19*twist)*tail;
     const roll=(.062*sin(gait-.37*j)+.063*bend+twist)*tail;
     hinge(rig,out,offset,j<spine.length?spine[j]:caudal,pitch-vertical,yaw-prev,roll-bank);
@@ -313,14 +360,14 @@ export function poseKoi(rig,out,offset,state){
         const drive=smooth(-.77,.197,sin(time*2.63+seed+.61*s));
         const rowing=net?.078:(.961-.529*energy)*(.688+.312*drive)+.183*max(0.,inside);
         const down=sin(stroke),reach=cos(stroke);
-        const fold=.379*energy+.16*escape+(net?.291:0);
+        const fold=.379*energy+.16*escape+(net?.291:0)-.33*brake+.157*kick;
         y=s*(fold-.118-.243*rowing*reach-.202*inside)*(1-.275*a);
         // The pectoral base straddles the shoulder joint, so the leading
         // ray counter-rotates against the head as a fish banks sharply.
         const fromHead=rig.bones[main].parent===skull?1:0;
         y+=(.46*(1-a)-fromHead)*(.163*bend-.015*co*gain);
         x=.114*rowing*down-.068*tilt+.029*inside-.019;
-        z=s*((.286-.098*a)*down*rowing-.081*reach-.032-.115*inside);
+        z=s*((.286-.098*a)*down*rowing-.081*reach-.032-.115*inside-.208*brake);
         dx=-.131*rowing*reach+.088*down;
         dy=s*(.148*rowing*down+.035*reach);
         dz=-s*.191*rowing*reach;
@@ -353,7 +400,7 @@ export function poseKoi(rig,out,offset,state){
       if(tip!==main)hinge(rig,out,offset,tip,dx,dy,dz);
     }
   }
-  if(fight){
+  if(fight&&!action){
     // Keep the bait in contact with the mouth while the trunk twists.
     const q=offset+16*skull;
     const x=.015*out[q+4]-.419*out[q+8]-out[q+12];

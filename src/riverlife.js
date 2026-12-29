@@ -3,6 +3,7 @@
 import {skiff,nishikigoi,rod,bobber,monofilament,sprayBead,landingNet} from './craft-geometry.js';
 import {localReflections} from './light-probe.js';
 import * as M from './mat4.js';
+import {koiRelief} from './koi-relief.js';
 import {buildRig,poseKoi} from './koi-rig.js';
 const program=/* wgsl */ `
 struct Sight {
@@ -33,6 +34,7 @@ struct SkinBinding {
 @group(0) @binding(8) var movingDepth:texture_depth_2d;
 @group(0) @binding(9) var depthCompare:sampler_comparison;
 @group(0) @binding(14) var environment:texture_cube<f32>;
+@group(0) @binding(15) var reliefPair:texture_2d<f32>;
 struct MeshPoint{
   @builtin(vertex_index) vid:u32,
   @builtin(instance_index) instance:u32,
@@ -157,7 +159,61 @@ fn grain(uv:vec2f,p:vec3f,id:f32)->vec3f{
 }
 // The two studio atlases use corresponding silhouettes and colour profiles.
 // Sample the unflexed UVs and stagger left and right saddle boundaries.
-fn brocade(s:Surf,range:f32)->vec4f{
+// Dorsal and lateral scans have separate pigment and tangent charts. Unroll
+// the upper semicircle over the back of the fish, hiding photographic
+// fins under the actual skinned fin meshes and retaining the vertical belly.
+@group(0) @binding(18) var dorsalSkin:texture_2d<f32>;
+@group(0) @binding(19) var dorsalNormals:texture_2d<f32>;
+fn backMap(s:Surf)->vec3f{
+  let breed=round(s.control.z);
+  if(s.part.x!=10. || breed>2.){return vec3f(.0);}
+  let u=clamp(s.uv.y,0.,.824);
+  let head=1.-smoothstep(.105,.192,u);
+  let j=s.uv.x-select(.0,1.,s.uv.x>.5);
+  let theta=j*6.28318531;
+  let y=cos(theta);
+  let around=sin(theta);
+  let seed=s.control.w;
+  let zone=smoothstep(.128,.246,u)*(1.-smoothstep(.693,.824,u));
+  let variant=sin(seed*6.143+4.7*u)*.011+sin(seed*3.14+14.*u)*.014;
+  let warp=zone*(variant+.017*around*sin(seed+7.52*u));
+  let v=u+warp;
+  let x=23.+1553.*v;
+  let back=select(select(844.,514.,breed==2.),181.,breed==0.);
+  let w=smoothstep(.461,.812,v);
+  let r=mix(41.+77.*smoothstep(.016,.185,sqrt(max(.0,v))*.395),39.,w);
+  let radius=(r+3.*cos(v*8.2))*(1.-.076*head);
+  let offset=clamp(theta*(.456-.12*head),-.921,.921);
+  let center=back-3.*w+zone*(6.*sin(seed+v*13.2)+4.13*cos(1.43*theta));
+  let p=vec2f(x,center+radius*offset);
+  let belly=smoothstep(-.52+head*.978,.119+.604*head,y+.078*sin(6.*theta+17.*u));
+  let snout=smoothstep(.006,.032,u)*(1.-smoothstep(.81,.835,u));
+  return vec3f(p,belly*snout);
+}
+fn dorsalPigment(s:Surf,mapped:vec3f,side:vec3f,r:f32)->vec3f{
+  if(mapped.z<.001){return side;}
+  let st=mapped.xy/vec2f(1536.,1024.);
+  let lod=max(.0,log2(max(1.,1528.*r/(camera.info.z*max(.047,s.skin.z))))-.477);
+  var dye=textureSampleLevel(dorsalSkin,skinSampler,st,lod).rgb;
+  let breed=round(s.control.z);
+  let j=sin(6.28318531*s.uv.x);
+  // Remove the source's diffuse illumination gradient. Reconstruct the
+  // vermilion and ivory fields before calculating view-dependent light.
+  dye*=vec3f(1.034,1.039,1.057)*exp(.273*j);
+  let vermilion=smoothstep(.171,.549,dye.r-max(dye.g,dye.b));
+  let soot=sat(.991-max(dye.r,dye.g)*6.3);
+  let ivory=smoothstep(.031,.417,min(dye.g,dye.b));
+  var c=dye;
+  if(breed!=2.){
+    c=mix(c,dye*vec3f(1.316,.46,.51),vermilion);
+    c=mix(c,c*vec3f(.879,.977,1.097),ivory);
+    c*=1.-.491*soot;
+  }else{
+    c*=vec3f(.887,.88,.661);
+  }
+  return mix(side,c,mapped.z);
+}
+fn scaleChart(s:Surf)->vec2f{
  let breed=round(s.control.z);
  let id=s.control.w;
  let flank=s.part.x==10.;
@@ -181,6 +237,20 @@ fn brocade(s:Surf,range:f32)->vec4f{
    if(breed==1.||breed>=4.){uv.y-=1.94;}
  }
  uv.y+=v*337.56;
+ return uv;
+}
+fn brocade(s:Surf,range:f32,uv:vec2f)->vec4f{
+ let breed=round(s.control.z);
+ let flank=s.part.x==10.;
+ let a=s.uv.x*6.283185;
+ let y=cos(a);
+ let x=sin(a);
+ let u=s.uv.y;
+ let head=1.-smoothstep(.124,.223,u);
+ let fin=abs(s.part.y);
+ let golden=breed==2.||breed>=4.;
+ let mantle=smoothstep(.046,.174,u)*(1.-smoothstep(.67,.804,u));
+ let hue=hash(vec2f(s.control.w,15.418));
  let density=camera.info.z*max(.1,s.skin.z);
  let lod=max(.0,log2(max(1.,1326.*range/density))-.49);
  var c=vec3f(0.);
@@ -296,8 +366,162 @@ fn oilLobe(N:vec3f,L:vec3f,V:vec3f,r:f32,f0:f32)->f32{
   let gl=NoV*sqrt(NoL*NoL*(1.-a2)+a2);
   return NoL*D*reflectance(f0,VoH)*.5/max(.00045,gv+gl);
 }
+@group(0) @binding(16) var solarFlux:texture_2d<f32>;
+@group(0) @binding(17) var<uniform> lightRect:vec4f;
+// Underwater distances are measured along the refracted solar ray.
+// Look up the three optical path lengths at one point on the water skin.
+fn transmittedSun()->vec3f{
+  let horizontal=camera.sun.xz*.75018755;
+  return vec3f(horizontal.x,sqrt(max(.01,1.-dot(horizontal,horizontal))),horizontal.y);
+}
+fn projectedSkin(p:vec3f)->vec2f{
+  let light=transmittedSun();
+  return p.xz-light.xz*(p.y/light.y);
+}
+fn fluxWeight(uv:vec2f)->f32{
+  let gap=min(uv,1.-uv);
+  return smoothstep(.013,.115,min(gap.x,gap.y));
+}
+fn focusedAt(q:vec2f)->vec4f{
+  let uv=(q-lightRect.xy)*lightRect.zw;
+  let v=textureSampleLevel(solarFlux,skinSampler,clamp(uv,vec2f(.012),vec2f(.988)),0.);
+  // Fade out before reaching the edge, even during a grid recenter.
+  return mix(vec4f(1.,1.,1.,.39),v,fluxWeight(uv));
+}
+fn focusing(signal:vec3f,h:f32)->f32{
+  let near=mix(signal.x,signal.y,smoothstep(.57,1.52,h));
+  let power=mix(near,signal.z,smoothstep(1.52,2.77,h));
+  return mix(1.,power,smoothstep(.017,.46,h)*(1.-.58*smoothstep(3.,8.,h)));
+}
+fn powerPeak(v:f32)->f32{
+  let light=max(.0,v-1.074);
+  return light*light/(.185+light*(1.+.166*light));
+}
 fn scaleLuma(c:vec3f)->f32{return dot(c,vec3f(.236,.671,.093));}
-fn enamel(s:Surf,p:vec3f,N:vec3f,V:vec3f,L:vec3f,T:vec3f,B:vec3f,pigment:vec3f,ambient:vec3f,
+struct Dermis { slope:vec3f, gain:f32, edge:f32, plate:f32 }
+fn bodyGradient(s:Surf,uv:vec2f,N:vec3f,ds:vec2f,dt:vec2f,du:vec3f,dv:vec3f,dorsal:bool)->Dermis {
+  let breed=round(s.control.z);
+  let size=vec2f(1536.,1024.);
+  let pixel=vec2f(textureDimensions(reliefPair))/size;
+  let footprint=max(length(ds*pixel),length(dt*pixel));
+  let lod=max(0.,log2(max(.1,footprint))-.29);
+  var gradient=vec2f(.0);
+  if(dorsal){
+    gradient=textureSampleLevel(dorsalNormals,skinSampler,uv/size,lod).xy*2.-1.;
+  }else{
+    let ng=textureSampleLevel(reliefPair,skinSampler,uv/size,lod)*2.-1.;
+    gradient=select(ng.xy,ng.zw,breed==2.||breed>=4.);
+  }
+  // Cotangent frame of the actual, skinned triangle, measured in map pixels.
+  // This correctly reverses the cross-body sign on the far side of the koi
+  // and retains handedness when the camera is mirrored.
+  let a=cross(dv,N);
+  let b=cross(N,du);
+  let area=dot(du,a);
+  let inv=sign(area)/max(.000000000004,abs(area));
+  let v=(a*dot(ds,gradient)+b*dot(dt,gradient))*inv*(.000633*s.skin.z);
+  let edge=smoothstep(.065,.519,length(gradient));
+  let gain=(1.-smoothstep(1.69,4.83,lod))*(1.-smoothstep(.37,1.9,length(v)));
+  let slope=v*inverseSqrt(1.+3.89*dot(v,v))*gain;
+  return Dermis(slope,gain,edge,gradient.x);
+}
+// Split the eyelight, water film and the multilayer reflecting scales.
+// Normalised footprint coordinates stay attached to the undeformed skin.
+// The second row is shifted half a pitch, like overlapping cycloid scales.
+@group(0) @binding(20) var skinRelief:texture_2d<f32>;
+struct PlateHit {
+  structure:vec2f,
+  relief:vec2f,
+  slope:vec2f,
+  grain:vec2f,
+  glint:f32,
+  strength:f32,
+  edge:f32,
+  fade:f32,
+}
+fn scaleCluster(s:Surf,dx:vec2f,dy:vec2f)->PlateHit{
+  let a=s.uv.x*6.28318531;
+  let u=s.uv.y;
+  let seed=s.control.w+17.893*s.control.z;
+  let row=34.*s.uv.x+.311*sin(u*7.72+seed)+.132*sin(u*19.6-3.*a)+.148*cos(4.*a+2.22);
+  let col=u*43.9+2.42*u*u+.523*cos(a*2.-.251)+.071*sin(6.*a+8.12*u)+.622*sin(3.74*u+seed);
+  let pitch=vec2f(34.,46.2);
+  let width=max(.006,max(length(dx*pitch),length(dy*pitch)));
+  let fade=1.-smoothstep(.236,.97,width);
+  // Each row tucks under the preceding row. Intersect the local growth
+  // direction with the two overlapping, rounded free edges. Choose the
+  // scale whose root is closest to the head, resolving the overlap.
+  let j0=floor(row);
+  let rows=vec2f(j0,j0+1.);
+  let gapY=vec2f(row)-rows;
+  let y2=gapY*gapY;
+  let sar=fract(rows*.5);
+  let bow=.532-.425*y2-.213*y2*y2;
+  let roots=ceil(vec2f(col)-bow-sar)+sar;
+  let other=roots.y<roots.x;
+  let center=select(roots.x,roots.y,other);
+  let oy=select(gapY.x,gapY.y,other);
+  let ox=col-center;
+  let freeEdge=select(bow.x,bow.y,other);
+  let dist=max(0.,freeEdge-ox);
+  let cellY=select(rows.x,rows.y,other);
+  let id=vec2f(2.*center,cellY-34.*floor(cellY/34.))+vec2f(seed,15.42*seed);
+  let seedA=vec2f(hash(id+91.4),hash(id+5.327));
+  let seedB=vec2f(hash(id+7.72),hash(id-17.94));
+  let pick=hash(id.yx+21.233);
+  // Pixel integral across the lifted, thin trailing arc. The trough right
+  // next to the lip occludes the plate below. Neither crosses the seam.
+  let w=.041+.058*seedA.x;
+  let core=.086+.059*seedB.y+.017*cos(6.4*oy+seedA.y*5.);
+  let integral=sqrt(w*w+.287*width*width);
+  let mid=oy+(seedB.x-.5)*.537;
+  let side=smoothstep(.0,.32,1.-abs(oy));
+  let edge=exp(-pow(abs(dist-core)/integral,2.))*(w/integral);
+  let tip=side*edge;
+  let lip=exp(-5.34*mid*mid);
+  let vein=cos(12.*oy+seedB.x*5.4);
+  let shoulder=1.-smoothstep(.34,.78,dist);
+  let baseOverlap=smoothstep(0.,.081+.49*width,dist);
+  let k=(seedA-.5)*vec2f(.57,.782)+(seedB-.5)*.221;
+  let cusp=(.126+.101*seedA.y)*tip;
+  let bend=k+vec2f(ox*.246-cusp,oy*(.174-1.41*cusp));
+  let chip=(.587+.413*vein)*exp(-3.76*mid*mid-47.*(dist-.168)*(dist-.168));
+  let scatter=tip*(.094+.906*lip)*(.697+.303*cos(3.15*oy+1.71*pick));
+  let coverage=scatter+.134*chip+.034*shoulder;
+  let band=field(vec2f(col*.27+seed,cos(a)*2.7+sin(a)*.73));
+  let hot=.052+.963*smoothstep(.308,.922,pick*.697+band*.411);
+  let catchment=coverage*hot*fade;
+  let ridge=(tip-.82*(1.-baseOverlap))*fade;
+  let size=vec2f(textureDimensions(skinRelief));
+  let fp=max(.0001,max(length(size*dx.yx),length(size*dy.yx)));
+  let level=max(.0,log2(fp)-.193);
+  let uvShape=(textureSampleLevel(skinRelief,skinSampler,s.uv.yx,level).xy-.5)/1.142;
+  let uvPlate=(textureSampleLevel(skinRelief,skinSampler,vec2f(col/48.,row/34.),level).zw-.5)/1.142;
+  return PlateHit(uvShape,uvPlate,bend,seedB,catchment,hot,ridge,fade*side*baseOverlap);
+}
+fn fishLight(R:vec3f,rough:f32,water:f32)->vec3f{
+  // Snell's window. Outside the cone the fish sees a dim reflection
+  // of submerged surroundings, rather than sky behind the lake bed.
+  let y=R.y;
+  let z=1.-1.776889*(1.-y*y);
+  let up=vec3f(R.x*1.333,sqrt(max(0.,z)),R.z*1.333);
+  let cone=smoothstep(.631,.718,y);
+  let w=unit(mix(R,up,water*cone));
+  let l=coatSky(w,rough+.023*water);
+  let deep=select(vec3f(.051,.103,.054),vec3f(.042,.215,.241),camera.info.y>.5);
+  return mix(l,l*mix(.193,.893,cone)+deep*(1.-cone)*.53,water);
+}
+fn scaleView(p:vec3f,V:vec3f)->vec3f{
+  if(camera.info.x!=0. || camera.eye.y*p.y>=-.000001){return V;}
+  let simulated=apparentHeight(p,camera.eye.xyz);
+  let direction=unit(camera.eye.xyz-vec3f(p.x,simulated,p.z));
+  // Direction of the segment that actually hits the fish.
+  let fromWater=p.y<0.;
+  let lateral=direction.xz*select(1.333,.75018755,fromWater);
+  let vertical=sqrt(max(.000001,1.-dot(lateral,lateral)));
+  return vec3f(lateral.x,select(-vertical,vertical,fromWater),lateral.y);
+}
+fn enamel(s:Surf,detail:Dermis,facet:PlateHit,p:vec3f,N:vec3f,V:vec3f,L:vec3f,T:vec3f,B:vec3f,pigment:vec3f,ambient:vec3f,
           incident:vec3f,exposure:f32,r:f32)->vec3f{
   let mantle=s.part.x==10.;
   let fin=s.part.x==11.||s.part.x==23.;
@@ -310,31 +534,34 @@ fn enamel(s:Surf,p:vec3f,N:vec3f,V:vec3f,L:vec3f,T:vec3f,B:vec3f,pigment:vec3f,a
   let a=s.uv.x*6.283185;
   let uv=vec2f(u*3.69+.032*cos(a)+.009*sin(11.23*u),s.uv.x*2.+.035*cos(u*17.4)+s.control.w);
   let lod=max(0.,log2(max(1.,2179.*r/(camera.info.z*max(.1,s.skin.z))))-.92);
-  let tw=exp2(lod+.72)/vec2f(textureDimensions(nacre));
-  let dx=vec2f(tw.x,0.);let dy=vec2f(0.,tw.y);
-  let pearl=textureSampleLevel(nacre,skinSampler,uv,lod).rgb;
-  let base=scaleLuma(pearl);
-  let grad=vec2f(scaleLuma(textureSampleLevel(nacre,skinSampler,uv+dx,lod).rgb)-scaleLuma(textureSampleLevel(nacre,skinSampler,uv-dx,lod).rgb),
-                 scaleLuma(textureSampleLevel(nacre,skinSampler,uv+dy,lod).rgb)-scaleLuma(textureSampleLevel(nacre,skinSampler,uv-dy,lod).rgb));
-  // A shallow overlapping lip on each scute. The rows narrow at the
-  // lateral line and grow from under the softer, smooth gill plates.
-  let visible=1.-smoothstep(2.79,5.01,lod);
   let wrapUV=vec2f(uv.x+.078*cos(a),.367*sin(a)+.183*cos(a)+s.control.w);
-  let offset=.197*(field(wrapUV*13.)-.5);
-  let row=vec2f(uv.x*11.5,uv.y*10.)+offset;
-  let cell=vec2f(fract(row.x+floor(row.y)*.5)-.5,fract(row.y)-.5);
-  let arc=cell.x+.63*cell.y*cell.y;
-  let rim=smoothstep(.18,.39,arc)*(1.-smoothstep(.39,.529,arc));
-  let phase=fract(arc-.247);
-  let blade=smoothstep(.087,.382,phase)*(1.-smoothstep(.557,.963,phase));
-  let gradT=cos(6.283185*phase)*blade*.042-.028*rim;
+  let visible=1.-smoothstep(2.79,5.01,lod);
+  let base=scaleLuma(textureSampleLevel(nacre,skinSampler,uv,lod+1.69).rgb);
+  let rim=detail.edge*detail.gain;
+  let blade=.58+.39*tanh(4.1*detail.plate);
   let weight=layer*visible;
-  let scaleTilt=clamp((base-.63)*.509,-.122,.097);
-  let micro=layer*(T*(grad.x*.94+scaleTilt+gradT*visible)+B*(grad.y*.85+gradT*1.23*cell.y*visible));
+  let grain=vec2f(field(wrapUV*21.13),field(wrapUV*27.71+3.17))-.5;
   let smoothDetail=vec2f(field(wrapUV*3.11),field(wrapUV*4.73+3.17))-.5;
+  let crown=smoothstep(.631,.966,abs(j))*select(1.,.044,s.control.z<=2.&&j>.1);
+  let normalGain=select(select(.079,.588,fin),.138+.944*layer,mantle);
+  let reliefSlope=detail.slope*(1.-.862*crown)*normalGain;
+  let growing=(T*(.041*grain.x+.043*detail.plate)+B*.048*grain.y)*weight;
+  let web=s.part.x==11.;
+  let kind=round(abs(s.part.y));
+  let rays=select(select(12.,8.,kind==2.),select(19.,select(7.,20.,kind==5.),kind>=4.),kind>=3.);
+  let rayPhase=6.28318531*rays*s.uv.x;
+  let flutter=smoothstep(.467,.931,u);
+  let ridge=sin(rayPhase)+.41*flutter*sin(2.*rayPhase);
+  let finTilt=select(0.,.094*ridge*smoothstep(.014,.49,u)*visible,web);
+  let facets=(T*facet.slope.x+B*facet.slope.y)*weight*facet.fade-T*.081*weight*facet.edge;
+  let structure=select(vec3f(0.),T*facet.structure.x+B*facet.structure.y,mantle);
+  let scales=(T*facet.relief.x+B*facet.relief.y)*weight;
+  let resolved=reliefSlope*.793+growing+B*finTilt+.191*facets+scales*.916;
+  let contour=structure*1.13;
+  let micro=resolved+contour;
   let tissue=unit(N-micro);
-  let coating=select(.069,.032,fin);
-  let filmBase=unit(N-.382*micro+coating*(T*smoothDetail.x+B*smoothDetail.y));
+  let coating=select(.044,.031,fin);
+  let filmBase=unit(N-.493*resolved-.191*facets-.936*contour+coating*(T*smoothDetail.x+B*smoothDetail.y));
   // Residual beads refract the canopy at the waterline and on a landed fish.
   // Anchor the tiny lenses in skin coordinates, independent of the camera.
   let grid=vec2f(u*79.,s.uv.x*48.)+vec2f(.084*cos(a),.376*sin(26.*u));
@@ -343,27 +570,35 @@ fn enamel(s:Surf,p:vec3f,N:vec3f,V:vec3f,L:vec3f,T:vec3f,B:vec3f,pigment:vec3f,a
   let delta=(fract(grid)-.5)+(vec2f(hash(ij),hash(ij.yx-7.4))-.5)*.53;
   let drop=delta*vec2f(1.17,.91)/mix(.142,.231,seed);
   let dome=sat(1.-dot(drop,drop));
-  let bead=select(0.,smoothstep(.024,.426,dome)*smoothstep(.859,.957,seed)*smoothstep(.001,.091,p.y)*visible,mantle);
+  let bead=select(0.,smoothstep(.151,.946,dome)*smoothstep(.991,.999,seed)*smoothstep(.001,.091,p.y)*visible,mantle);
   let film=unit(filmBase+(T*drop.x+B*drop.y)*(.525*bead));
   let NoV=sat(dot(film,V));
   let NoL=sat(dot(tissue,L));
   let NoH=sat(dot(tissue,unit(V+L)));
   let x=sat(dot(N,V));
-  let submerged=smoothstep(-.042,.067,-p.y);
-  let dry=1.-submerged;
+  let submerged=smoothstep(-.031,.048,-p.y);
+  let outsideIOR=mix(1.,1.333,submerged);
+  let innerIOR=select(1.394,1.376,eye);
+  let eta=outsideIOR/innerIOR;
+  let vLens=-refract(-V,film,eta);
+  let lLens=-refract(-L,film,eta);
+  let H=unit(vLens+lLens);
   let glint=reflect(-V,film);
-  let seeThrough=reflect(-V,tissue);
-  let wet=select(.066+.039*layer,.042,eye);
-  let scene=coatSky(glint,wet);
-  let flash=coatSky(seeThrough,.36);
-  let bounce=coatSky(N,.889);
-  let luma=scaleLuma(scene);
-  let f=reflectance(select(.024,.043,eye),NoV);
+  let seeThrough=reflect(-vLens,tissue);
+  let scapula=smoothstep(.204,.661,j)*(1.-smoothstep(.956,1.005,j))*
+      smoothstep(.087,.239,u)*(1.-smoothstep(.619,.777,u))*select(0.,1.,mantle);
+  let varnish=sat(.25+.69*facet.strength+.206*facet.grain.x+.094*grain.x);
+  let wet=select(select(mix(.231+.078*detail.edge,.052+.031*detail.edge,scapula*varnish),.193,fin),.067,eye);
+  let scene=fishLight(glint,wet,submerged);
+  let flash=fishLight(seeThrough,mix(.268,.19,scapula),submerged);
+  let bounce=fishLight(N,.842,submerged);
+  let k=(innerIOR-outsideIOR)/(innerIOR+outsideIOR);
+  let fres0=k*k;
+  let f=reflectance(fres0,NoV)*mix(1.,1.-.85*NoV,submerged);
   let edge=pow(1.-x,2.);
-  let fr=reflectance(.026,x);
   let red=sat((pigment.r-pigment.b)*1.48);
-  let tint=select(vec3f(.85,.925,1.046),vec3f(1.18,.88,.47),gold);
-  let pearly=layer*mix(.49,1.,sat(.3+(base-.53)*2.93));
+  let tint=select(mix(vec3f(.877,.952,1.07),vec3f(1.24,.816,.482),red),vec3f(1.28,.817,.322),gold);
+  let pearly=layer*mix(.51,1.,sat(.36+(base-.53)*2.93));
   let silk=vec3f(.166,.071,.112)+vec3f(.045,.037,.093)*cos(vec3f(1.,1.11,1.27)*NoV*9.72+base*3.95);
   let scutes=clamp(1.+(base-.646)*1.079*layer+weight*(.036*blade-.067*rim),.727,1.193);
   let wrap=select(.154,.47,fin);
@@ -374,7 +609,7 @@ fn enamel(s:Surf,p:vec3f,N:vec3f,V:vec3f,L:vec3f,T:vec3f,B:vec3f,pigment:vec3f,a
   if(mantle){
     let mottled=field(wrapUV*4.79+4.12);
     let cells=field(wrapUV*31.7+14.61);
-    c=mix(c,c*vec3f(.692,.835,.849)+vec3f(.007,.002,.001),red);
+    c=mix(c,c*vec3f(.912,.742,.772)+vec3f(.007,.002,.001),red);
     c*=.933-.153*smoothstep(.3,1.,j)+.048*layer;
     c*=.91+.141*mottled+.037*cells;
     let jaw=1.-smoothstep(.1,.221,u);
@@ -393,38 +628,81 @@ fn enamel(s:Surf,p:vec3f,N:vec3f,V:vec3f,L:vec3f,T:vec3f,B:vec3f,pigment:vec3f,a
     clamp(bounce,vec3f(.0),vec3f(.72))*.154;
   let sun=incident*exposure;
   let under=c*(irradiance+sun*(.789*scatter+transmission));
-  let shine=pow(NoH,138.)*sun*pearly*(.19+2.41*max(.0,base-.476));
-  let flakes=pearly*tint*(.073*flash+shine*.283)*select(1.,2.14,gold);
-  let sharp=min(11.72,oilLobe(film,L,V,select(.183,.154,eye),.022));
-  let soft=min(2.12,oilLobe(film,L,V,.379,.027));
-  let radiance=scene*(.69+2.01*smoothstep(.351,1.587,luma));
-  // Reflected treetops and the broad highlight of the opening in the canopy.
-  let open=pow(sat(dot(glint,unit(vec3f(.051,1.,-.084)))),3.62);
-  let band=smoothstep(.147,.91,glint.y)*pow(sat(1.-abs(glint.y-.741)),6.);
-  let window=vec3f(.721,.885,1.)*(open*.91+band*.391)*(.042+.963*min(.97,luma));
-
-  let catchLight=pearly*min(1.34,scaleLuma(flash))*pow(sat(seeThrough.y),7.)*(.126+.209*rim);
-  let glimmer=pow(sat(dot(film,unit(V+vec3f(-.31,.833,.41)))),346.)*(.147+.247*bead);
-  let lens=reflectance(.024,sat(dot(film,V)))*bead;
-  let env=(radiance+window)*min(.751,f+.014*open)+tint*catchLight+glimmer+vec3f(.772,.916,1.)*lens;
-  let solar=(sharp*.997+soft*.269)*sun;
-  let veil=mix(vec3f(1.),vec3f(.842,1.02,.973),submerged);
-  let transmissionLoss=1.-min(.533,fr*.96)-.114*bead;
-  // A thin coat reflects the nearest bright opening continuously across
-  // the scale boundaries. Tiny local slopes split its edges into glints.
-  let canopyAxis=unit(vec3f(.217,.96,-.194));
-  let ribbon=unit(cross(canopyAxis,T)+vec3f(.0001,0.,0.));
-  let stripAxis=unit(cross(ribbon,canopyAxis));
-  let az=dot(glint,ribbon);
-  let ax=dot(glint,stripAxis);
-  let aligned=pow(sat(dot(glint,canopyAxis)),3.);
-  let seam=exp(-52.1*az*az-2.97*ax*ax)*aligned;
-  let skylight=clamp(.55*scaleLuma(bounce)+.387*scaleLuma(scene),.092,1.54);
-  let wetLine=vec3f(.819,.952,1.01)*seam*(.069+.296*skylight+.071*base)*(.464+.517*dry);
-  let twinkle=layer*visible*pow(sat(dot(unit(V+canopyAxis),film)),314.)*sat((base-.461)*3.4);
-  let waterFilm=(wetLine+tint*twinkle*.233+vec3f(.728,.842,.923)*lens*.937)*select(.371,1.,mantle);
-  let reflected=(solar+env+waterFilm)*select(.587+.413*dry,1.37,eye);
-  return max(vec3f(0.),((under+flakes)*transmissionLoss+reflected)*veil);
+  // The mucus coat gives a weak grazing reflection. Most reflected light
+  // comes from small, differently oriented guanine platelets beneath it.
+  let aChip=unit(tissue-(T*facet.slope.x+B*facet.slope.y)*.82);
+  let rayError=H-aChip;
+  let along=dot(rayError,T);
+  let across=dot(rayError,B);
+  let axis=dot(rayError,N);
+  let depthBias=sat(dot(L,N)*2.7+.09)*sat(.17+1.79*dot(V,N));
+  let footprint=1.-facet.fade;
+  let spread=mix(.033,.0074,facet.grain.x)+.003*footprint;
+  let polish=varnish*scapula;
+  let shoulderEnv=unit(mix(vec3f(.0,1.,.0),lLens,.477));
+  let shoulderHalf=unit(shoulderEnv+vLens);
+  let catchDiff=shoulderHalf-unit(mix(tissue,aChip,.511));
+  let directional=exp(-(dot(catchDiff,T)*dot(catchDiff,T)*9.447+
+    dot(catchDiff,B)*dot(catchDiff,B)*22.37+dot(catchDiff,N)*dot(catchDiff,N)*13.41));
+  let shoulder=polish*directional*sat(.213+1.76*dot(N,L));
+  let lobe=exp(-(.73*along*along+1.27*across*across+axis*axis)/spread);
+  let lobe2=exp(-dot(rayError,rayError)*13.13);
+  let windows=fishLight(reflect(-vLens,aChip),.095,submerged);
+  let flake=textureSampleLevel(nacre,skinSampler,uv,lod+.37).rgb;
+  let split=sat(.429+2.71*(scaleLuma(flake)-base)+.832*grain.y);
+  let bright=scaleLuma(windows);
+  let microCut=field(93.*wrapUV+vec2f(5.92,16.05)*base);
+  let highlights=mix(1.,.079+1.26*smoothstep(.221,.743,microCut+.385*(split-.57)),visible);
+  let flakeIntensity=(.27+.63*split+.294*rim)*(.38+.62*highlights);
+  let silver=facet.glint*(.306+.694*sat(.38+1.2*j))*flakeIntensity;
+  let fleckColor=mix(tint,vec3f(.916,1.,1.061),.215+.39*split);
+  let sparkleSun=sun*(lobe*4.71+lobe2*.141)*depthBias;
+  let skyMask=sat(.124+1.86*dot(aChip,vLens))*sat(.074+1.63*seeThrough.y);
+  let sparkleSky=windows/(.612+bright)*(.114+.727*smoothstep(.159,1.28,bright))*skyMask;
+  let metallic=select(select(.93,.831,s.control.z==5.),1.42,gold);
+  let nacreFlash=fleckColor*(sparkleSun+sparkleSky)*silver*pearly*metallic;
+  let cuticle=clamp(1.+(tissue.y-N.y)*.958+.436*(NoL-sat(dot(N,L))),.651,1.428);
+  let shade=weight*smoothstep(.13,.41,-detail.plate);
+  let tilt=mix(1.,cuticle,select(normalGain*.809,.913,mantle))*(1.-.122*shade+.051*facet.edge*weight);
+  let scatterTint=mix(vec3f(1.),vec3f(.841,1.016,.986),submerged);
+  let overlap=facet.edge*weight;
+  let rind=mix(tint,vec3f(.924,.978,1.02),.42);
+  let vane=rind*max(0.,overlap)*(.024+.131*facet.strength)*(.317*windows+.382*sun*depthBias);
+  let tissueIrradiance=under*tilt*(1.+.183*min(0.,overlap))+vane+flash*tint*pearly*(.042+.021*facet.strength);
+  let sunRough=select(mix(.231+.097*rim,.119+.039*rim,polish),.142,eye);
+  let sunLobe=oilLobe(film,L,V,sunRough,fres0);
+  let broken=select(.16+.437*facet.strength+.26*split,.978,eye);
+  let lens=clamp(bead*(.157+.687*bright),0.,.721);
+  let daylight=scene/(.87+.381*scaleLuma(scene));
+  let shoulderLight=sat(dot(N,L)*1.39)*sat(exposure)*scapula;
+  let windowNormal=unit(film-.31*micro);
+  let reflectedPatch=fishLight(reflect(-V,windowNormal),wet,submerged);
+  let blotch=smoothstep(.084,.93,scaleLuma(reflectedPatch));
+  let scaleLight=reflectedPatch*(.013+.113*blotch)*(polish+.277*facet.glint)*shoulderLight;
+  let filmRadiance=daylight*min(.713,f)*(1.+.891*shoulderLight)+sun*min(2.77,sunLobe)*broken*.571+scaleLight;
+  let sparkle=vec3f(.86,.947,1.)*lens;
+  // A small bright area in the canopy meets individual shoulders. The
+  // view lobe and per-plate edge mask must both agree for a specular hit.
+  let clearFacet=smoothstep(.244,.867,facet.strength+.312*grain.x-.26*facet.grain.y+.237*split);
+  let delicate=.072+.936*clearFacet;
+  let sparkleMask=(max(0.,overlap)*(.233+.689*split)+1.286*silver)*(.331+.771*varnish)*delicate;
+  let reflectedSource=clamp(sun*.53+windows*.77+scene*.283,vec3f(.191),vec3f(1.98));
+  let pearlGlints=reflectedSource*mix(vec3f(.911,1.01,1.136),tint,.287)*sparkleMask*
+      (1.756*shoulder+.227*polish)*(1.+.321*shoulderLight);
+  let through=(tissueIrradiance+nacreFlash*(.913+shoulder*1.573)+pearlGlints)*(1.-min(.771,f+.116*bead));
+  var result=(through+filmRadiance+sparkle)*scatterTint;
+  if(fin){
+    let rib=pow(sat(.5+.5*cos(rayPhase+.114*sin(13.*u))),6.1);
+    let spread=smoothstep(.18,.935,u);
+    let backDir=unit(mix(-V,-vLens,.487));
+    let transLight=fishLight(backDir,.291,submerged);
+    let veil=select(vec3f(.261,.536,.41),vec3f(.31,.69,.848),lake);
+    let membrane=transLight*.29+veil*(.17+.14*NoL)+rib*(ambient*.213+.229*sun);
+    let allow=(.18+.47*spread-.139*rib)*(.32+.68*submerged);
+    result=mix(result*mix(vec3f(.92,.986,1.01),vec3f(.714,.88,1.),submerged),membrane,allow);
+    result+=rib*(.036+.101*spread)*(sun+ambient)*sat(dot(V,film));
+  }
+  return max(vec3f(0.),result);
 }
 fn directOcclusion(p:vec3f,n:vec3f)->vec2f{
  let uv=vec3f(.5,-.5,1.);
@@ -781,6 +1059,11 @@ fn skiffSurface(s:Surf,n:vec3f,V:vec3f,L:vec3f,dx:vec3f,dy:vec3f,tx:vec2f,ty:vec
 // Recover the local growing direction of the scales after skinning. Derivatives
 // are evaluated before clipping so a reflected view has the same tangent frame.
  let dPdx=dpdx(p);let dPdy=dpdy(p);
+ var chart=vec2f(0.);
+ var back=vec3f(0.);
+ if(s.role==1.){chart=scaleChart(s);back=backMap(s);}
+ let backS=dpdx(back.xy);let backT=dpdy(back.xy);
+ let chartS=dpdx(chart);let chartT=dpdy(chart);
  let dx=dpdx(s.uv);let dy=dpdy(s.uv);
  let det=dx.x*dy.y-dy.x*dx.y;
  let sense=select(-1.,1.,det>0.);
@@ -842,8 +1125,8 @@ fn skiffSurface(s:Surf,n:vec3f,V:vec3f,L:vec3f,dx:vec3f,dy:vec3f,tx:vec2f,ty:vec
    }
  }else if(aquatic){
    if(id==10.||id==11.){
-     let sample=brocade(s,distanceEye);
-     c=sample.rgb;
+     let sample=brocade(s,distanceEye,chart);
+     c=dorsalPigment(s,back,sample.rgb,distanceEye);
      let sparkle=sat((sample.a-.24)*1.9);
      let metal=select(.0,.44,s.control.z==2.);
      gloss=.208+.31*sparkle+metal;
@@ -881,6 +1164,12 @@ fn skiffSurface(s:Surf,n:vec3f,V:vec3f,L:vec3f,dx:vec3f,dy:vec3f,tx:vec2f,ty:vec
    if(id==20.){c=mix(vec3f(.153,.186,.161),vec3f(.83,.836,.738),sat(.19+pow(1.-nv,2.)));gloss=.41;}
    if(id==21.){c=vec3f(1.812,.045,.001);gloss=.52;}
    if(id==22.){c=vec3f(1.02,.979,.882);gloss=.77;}
+   if(id==27.){
+     let crumbs=field((s.local.xy+.58*s.local.zz)*769.);
+     c=mix(vec3f(.174,.052,.008),vec3f(.893,.52,.107),crumbs);
+     gloss=.127;power=47.;
+   }
+   if(id==28.){c=vec3f(.127,.081,.041);gloss=.859;power=224.;}
    if(id==25.){c=vec3f(.041,.067,.056);gloss=.052;}
    if(id==26.){c=vec3f(.362,.611,.779);gloss=1.77;power=16.;}
  }
@@ -891,12 +1180,17 @@ fn skiffSurface(s:Surf,n:vec3f,V:vec3f,L:vec3f,dx:vec3f,dy:vec3f,tx:vec2f,ty:vec
  let key=select(vec3f(1.21,1.146,.799),vec3f(1.57,1.43,1.11),lake);
  var ambient=select(vec3f(.159,.231,.181),vec3f(.26,.381,.52),lake)*(.39+.937*sky);
  if(aquatic){
-   let q=p.xz*vec2f(3.24,3.69)-p.y*vec2f(.56,.91);
-   let t=camera.eye.w;
-   let curve=sin(q.y*2.81+.71*sin(4.04*q.x-t)+t*.87)+cos(q.x*3.74+sin(q.y*2.16-t*.94)+t*.53);
-   let caustic=exp(-14.*curve*curve);
-   sunlight*=mix(.937,.832+.67*caustic,smoothstep(.038,.28,-p.y));
+   let depth=max(.0,-p.y);
+   let q=projectedSkin(p);
+   let rays=focusedAt(q);
+   let activeMap=fluxWeight((q-lightRect.xy)*lightRect.zw)*smoothstep(.0,.113,depth);
+   let focus=focusing(rays.rgb,depth);
+   let energy=clamp(.642+.289*focus+.835*powerPeak(focus),.53,2.81);
+   let window=mix(vis.x,rays.a,.79*activeMap);
+   sunlight=(.791+.397*dapple)*(.143+.857*window)*(.077+.923*vis.y);
+   sunlight*=mix(.917,energy,activeMap)*exp(-.134*depth);
    ambient+=vec3f(.146,.107,.081);
+   ambient*=1.+.129*activeMap*(energy-.88);
  }
  ambient*=mix(.67,1.,vis.y);
  let wrap=select(.08,.23,aquatic);
@@ -904,10 +1198,25 @@ fn skiffSurface(s:Surf,n:vec3f,V:vec3f,L:vec3f,dx:vec3f,dy:vec3f,tx:vec2f,ty:vec
  let wet=gloss*(.39+.86*sunlight);
  let sheen=wet*((.81*fresnel+.249)*pow(specular,power)*3.49+fresnel*(.09+.32*sky));
  var color=c*(ambient+light)+sheen*vec3f(.969,.96,.853);
- if(aquatic&&id>=10.){color=enamel(s,p,N,view,L,longitudinal,girth,c,ambient,key,sunlight,distanceEye);}
+ if(aquatic&&id>=10.){
+   var detail=Dermis(vec3f(0.),0.,0.,0.);
+   if(back.z<.999){detail=bodyGradient(s,chart,N,chartS,chartT,dPdx,dPdy,false);}
+   if(back.z>.001){
+     let d=bodyGradient(s,back.xy,N,backS,backT,dPdx,dPdy,true);
+     let w=back.z;
+     detail=Dermis(mix(detail.slope,d.slope,w),mix(detail.gain,d.gain,w),mix(detail.edge,d.edge,w),mix(detail.plate,d.plate,w));
+   }
+   let T=unit(longitudinal-dot(longitudinal,N)*N);
+   let B=unit(cross(N,T))*select(-1.,1.,dot(cross(N,T),girth)>0.);
+   let lightXZ=mix(L.xz,.75018755*L.xz,smoothstep(-.014,.091,-p.y));
+   let sunward=vec3f(lightXZ.x,sqrt(max(.00001,1.-dot(lightXZ,lightXZ))),lightXZ.y);
+   let facet=scaleCluster(s,dx,dy);
+   color=enamel(s,detail,facet,p,N,scaleView(p,view),sunward,T,B,c,ambient,key,sunlight,distanceEye);
+ }
  if(id==21.){color+=vec3f(.361,.008,0.);}
  color*=meshContact(s,p,N,L);
  if(id==20.){color=color*.47+vec3f(.112,.146,.147);}
+ if(id==28.){color+=coatSky(reflect(-view,N),.197)*vec3f(.581,.493,.343)*(.68+.32*fresnel);}
  if(id==26.){color+=vec3f(.69,.89,1.)*fresnel;}
  if(p.y<0.){color*=mix(vec3f(1.),vec3f(.92,1.025,.982),sat(-p.y*1.61));}
  if(!lake){
@@ -958,11 +1267,14 @@ export function renderLife(shared,textures){
     device.createSampler({compare:'less-equal',magFilter:'linear',minFilter:'linear'}),
     ...textures.slice(3,7).map(tex=>tex.createView())]
     .map((resource,i)=>({binding:i+1,resource}));
-  extra.push({binding:14,resource:probe.view});
+  extra.push({binding:14,resource:probe.view},{binding:15,resource:koiRelief(device,textures,skinSampler,shared.mobile)});
+  const darkRect=device.createBuffer({size:16,usage:U.UNIFORM});
+  const fallback={view:extra.at(-1).resource,rect:{buffer:darkRect}};
+  extra.push({binding:18,resource:textures[7].createView()},{binding:19,resource:koiRelief(device,[textures[7],textures[2]],skinSampler,shared.mobile)});
+  extra.push({binding:20,resource:koiRelief(device,null,skinSampler,shared.mobile,true)});
   const info=[0,1].map(()=>{
     const raw=new Float32Array(124),buffer=device.createBuffer({size:raw.byteLength,usage:U.UNIFORM|U.COPY_DST});
-    const bg=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer}},...extra]});
-    return {raw,buffer,bg};
+    return {raw,buffer,bg:null,pool:null};
   });
   const instances=new Float32Array(384*20);
   const transforms=device.createBuffer({size:instances.byteLength,usage:U.VERTEX|U.COPY_DST});
@@ -1037,6 +1349,14 @@ export function renderLife(shared,textures){
     device.queue.writeBuffer(transforms,0,instances,0,base*20);
     for(let i=0;i<2;i++){
       const cam=i?reflect:real,u=info[i],raw=u.raw;
+      // The two basins allocate their sun atlas lazily and share this pass.
+      const pool=shared.sunPools?.[world.lake?'lake':'falls']||fallback;
+      if(u.pool!==pool){
+        u.pool=pool;
+        u.bg=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
+          {binding:0,resource:{buffer:u.buffer}},...extra,{binding:16,resource:pool.view},{binding:17,resource:pool.rect}
+        ]});
+      }
       raw.set(cam.vp);raw.set(cam.eye,16);raw[19]=t;raw.set(sun,20);raw[23]=+shared.shadowEnabled;raw.set(staticVP,28);raw.set(shared.movingVP,44);
       raw.set(contactData,60);
       raw[27]=rig.count;raw[24]=i;raw[25]=world.lake?1:0;raw[26]=.5*h/Math.tan(vfov*Math.PI/360);

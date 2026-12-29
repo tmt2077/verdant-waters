@@ -255,10 +255,9 @@ fn wake(p:vec2f)->vec4f{
   for(var i=0u;i<u32(skips.params.x);i++){
     let hit=skips.impacts[i];
     let delta=p-hit.xy;
-    let bubbles=hit.w<0.;
-    let t=hit.z+select(0.,hit.w*1.18,bubbles);
+    let t=hit.z;
     if(t<0.){continue;}
-    let power=select(.271*hit.w,.28,bubbles);
+    let power=.271*hit.w;
     let r=length(delta);
     let dr=r-t*(.924+.14*power);
     let a=exp(-t*1.15)*power;
@@ -368,6 +367,7 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
     let shadowed=smoothstep(.413,1.61,dist)*(1.-smoothstep(.027,.097,lum(through)));
     let shelter=dark*(.56+.44*(1.-pathLight))*smoothstep(.02,.97,dist);
     through=tintBelow(through,dist,-other.a)*(1.-shelter*.399);
+    let shallowLayer=through;
     let haze=smoothstep(.4,8.7,mirrored.a);
     let overhead=smoothstep(45.,270.,mirrored.a);
     let vent=spot((q-vec2f(-1.827,3.016))/vec2f(1.321,1.664));
@@ -504,6 +504,11 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
     transmission*=1.-.407*decay;
     mirror*=max(.191,1.-(.839*undercut+.021*decay)*openSky);
     through*=exp(-vec3f(1.116,.551,.542)*(.021*decay+1.174*undercut));
+    // A short refracted segment meets the pearl of a moving koi, a
+    // submerged leaf or the near side of a log before it reaches the bed.
+    // Fade the colour of the mineral layer with the available path length.
+    let shortReach=1.-smoothstep(.118,.673,dist);
+    through=mix(through,shallowLayer,shortReach*.914);
     let lengthToReflector=min(6.3,max(0.,mirrored.a)/max(.114,dRay.y));
     if(lengthToReflector>.417&&length(P.xz)<11.4&&dRay.y>.02){
       let ds=lengthToReflector/6.;
@@ -613,32 +618,6 @@ fn pebble(real:vec3f,eye:vec3f,dir:vec3f,d:f32)->vec3f{
       c+=pow(sat(dot(n,normalize(-dir+f.sun.xyz))),23.)*.67;
     }
   }
-  for(var k=0u;k<u32(skips.params.x);k++){
-    let hit=skips.impacts[k];
-    let age=hit.z;
-    if(hit.w<0.){
-      if(eye.y>0.||age>5.5){continue;}
-      let guide=hit.xy-eye.xz;
-      let horizontal=normalize(dir.xz+vec2f(.000001));
-      if(length(guide-horizontal*dot(horizontal,guide))>.57){continue;}
-      for(var j=0;j<18;j++){
-        let k=f32(j);
-        let seed=hash(hit.xy+k);
-        let travel=age-.164*seed;
-        let y=hit.w+travel*(.65+.34*seed);
-        if(y>.002||travel<0.){continue;}
-        let phase=k*2.399+travel*3.01;
-        let pos=hit.xy+vec2f(cos(phase),sin(phase))*(.028+.048*seed+.029*age)+vec2f(.082,-.035)*travel;
-        let v=vec3f(pos.x,y,pos.y)-eye;
-        let s=dot(v,dir);
-        if(s<.056||s>d+.042){continue;}
-        let r=length(v-s*dir)/(.005+.012*seed);
-        let l=bell((r-.84)*5.72)*.76+bell(r*1.84)*.15;
-        c+=vec3f(.76,.95,1.)*l;
-      }
-      continue;
-    }
-  }
   return c;
 }
 @fragment fn surface(v:ScreenVert)->@location(0) vec4f{
@@ -668,6 +647,6 @@ fn pebble(real:vec3f,eye:vec3f,dir:vec3f,d:f32)->vec3f{
     let weight=smoothstep(1.2,12.5,d);
     c=mix(c,c*cloud.a+cloud.rgb,weight);
   }
-  if(skips.params.x>0.||skips.pebble.w>0.){c=pebble(c,eye,ray,d);}
+  if(skips.pebble.w>0.){c=pebble(c,eye,ray,d);}
   return vec4f(c,d);
 }

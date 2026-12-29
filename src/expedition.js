@@ -168,6 +168,7 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
       if(down&&!repeat)toggle(fn);
       return true;
     }
+    if(!playing&&scene()==='falls'&&down&&!repeat&&(code==='Enter'||code==='NumpadEnter'))return world().spray.exhale();
     if(!playing)return false;
     if(code==='Escape'){
       if(down&&!repeat)toggle(world().fishing?'fish':'boat');
@@ -188,7 +189,7 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
     get gain(){return gain},get active(){return playing},get current(){return world()},
     async load(page){
       if(!promise)promise=(async()=>{
-        const [shared,layers,...files]=await Promise.all([graphics(),read('waterProfiles',page),...['gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine'].map(k=>read(k,page))]);
+        const [shared,layers,...files]=await Promise.all([graphics(),read('waterProfiles',page),...['gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine','nishiki'].map(k=>read(k,page))]);
         const p=materialLayers(shared,layers);
         const t=await Promise.all(files.map((data,i)=>shared.image(new Uint8Array(data),i!==4&&i!==5,'koi'+i)));
         api.material=await p;

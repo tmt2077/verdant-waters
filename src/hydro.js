@@ -14,7 +14,8 @@ struct Simulation {
  targets:vec4f,   // small float and water column under the boat
  slip:vec4f,      // immersed velocity of each blade relative to the fluid
  inflow:vec4f,    // FLIP footprint in world units
- entries:array<vec4f,24> // impulses x z, age, amplitude
+ entries:array<vec4f,24>, // impulses x z, age, amplitude
+ snorkel:vec4f
 }
 @group(0) @binding(0) var<uniform> s:Simulation;
 @group(0) @binding(1) var previous:texture_2d<f32>;
@@ -252,6 +253,10 @@ fn readSurface(k:vec2i)->vec4f{
  if(i==8){pos=s.targets.xy;}
  if(i==9){pos=s.port.xy;}
  if(i==10){pos=s.starboard.xy;}
+ if(i>=11){
+   let offsets=array<vec2f,5>(vec2f(0.),vec2f(.27,0.),vec2f(-.27,0.),vec2f(0.,.27),vec2f(0.,-.27));
+   pos=s.snorkel.xy+offsets[i-11];
+ }
  let q=vec2i(floor((pos-s.area.xy)/s.area.z));
  var value=vec4f(0.);
  if(within(q)){value=readSurface(q);}
@@ -493,6 +498,7 @@ export async function solveWater(shared,source,lake,jet){
         }
       }
     }
+    const breath=world?.spray?.breath,probe=(breath?.emitting||world?.spray?.active)?breath?.inlet:null;
     const hits=sources||world?.impacts||[];
     const events=hits.filter(h=>h[2]<.33&&h[3]>.012).slice(0,24);
     const before=boat&&lastCraft&&Math.hypot(boat[0]-lastCraft[0],boat[1]-lastCraft[1])<1?lastCraft:boat;
@@ -517,6 +523,7 @@ export async function solveWater(shared,source,lake,jet){
       }
       data.set(trim.float||blank,32);
       if(jet)data.set(jet.rect,40);
+      if(i===0)data.set(probe||blank,140);
       events.forEach((h,n)=>data.set([h[0],h[1],h[2]-ago,h[3]],44+4*n));
     }
     lastCraft=boat;lastTrim=trim;
@@ -529,18 +536,20 @@ export async function solveWater(shared,source,lake,jet){
       front=1-front;iteration++;
     }
     dispatch(pass,slopes,groups[front].gradient);
-    const listen=!busy&&performance.now()>=nextRead&&world&&(boat||world.fishing);
+    const listen=!busy&&performance.now()>=nextRead&&world&&(boat||world.fishing||probe);
     if(listen)dispatch(pass,sample,groups[front].body,1,1);
     pass.end();
     transport?.step(enc,front,steps*dt,time);
     if(listen){
-      busy=true;nextRead=performance.now()+32;
+      busy=true;nextRead=performance.now()+(boat||world.fishing?32:64);
       enc.copyBufferToBuffer(probes,0,feedback,0,256);
       // Wait for the frame submission without stalling the draw loop.
       queueMicrotask(async()=>{
         try{
           await feedback.mapAsync(GPUMapMode.READ);
-          world.freeSurface?.(new Float32Array(feedback.getMappedRange()).slice());
+          const samples=new Float32Array(feedback.getMappedRange());
+          if(boat||world.fishing)world.freeSurface?.(samples.slice());
+          if(probe)breath.current(probe,samples);
           feedback.unmap();
         }catch{if(feedback.mapState==='mapped')feedback.unmap()}finally{busy=false}
       });

@@ -159,6 +159,7 @@ function splash(x,z,power,soft=false){
   const index=4*(ring++%10);
   state.hits.set([x,z,state.time,power],index);state.recent=5.6;
   if(!soft)sound.plop(power,x,z);
+  if(soft)parent.waterPlay?.worlds.lake?.disturb(x,z,power,'swim');
 }
 function hitPoint(x,y){
   const [rx,ry,rz]=lookRay(x/canvas.clientWidth,y/canvas.clientHeight,state,canvas.clientWidth/canvas.clientHeight);
@@ -182,13 +183,9 @@ function throwStone(x,y,press,automatic=false){
   if(!obstacles)return false;
   if(state.y<-.055){
     begin();
-    const [dx,dy,dz]=lookRay(x/canvas.clientWidth,y/canvas.clientHeight,state,canvas.clientWidth/canvas.clientHeight);
-    const t=clamp(dy>.025?(-.11-state.y)/dy:1.88,.19,1.94);
-    const px=state.x+dx*t,pz=state.z+dz*t;
-    const low=obstacles.floor(px,pz)+.085;
-    const py=Math.max(low,Math.min(-.15,state.y+dy*t-.06));
-    if(py<-.09){splash(px,pz,py,true);sound.plop(.35);return true}
-    return false;
+    const aim=automatic?null:lookRay(x/canvas.clientWidth,y/canvas.clientHeight,state,canvas.clientWidth/canvas.clientHeight);
+    const force=.67+.44*charge(Math.max(.22,press));
+    return !!parent.waterPlay?.worlds.lake?.spray.exhale(aim,force);
   }
   let point=hitPoint(x,y);
   if(!point&&automatic&&state.y>.015){
@@ -202,7 +199,14 @@ function throwStone(x,y,press,automatic=false){
     return false;
   }
   begin();
-  if(press<.22){splash(point[0],point[1],.91);return true}
+  if(press<.22){
+    const [x,z]=point;
+    splash(x,z,.91);
+    const world=parent.waterPlay?.worlds.lake;
+    world?.disturb(x,z,.914,'tap');
+    world?.spray.burst(x,z,.217,6,'stone',[0,-.43,0]);
+    return true;
+  }
   const power=charge(press);
   const sy=Math.sin(state.yaw),cy=Math.cos(state.yaw);
   const ox=state.x+.21*cy+.36*sy,oz=state.z+.21*sy-.36*cy;
@@ -225,6 +229,7 @@ function stoneStep(dt){
     if(obstacles.floor(q.x,q.z)>-.02){endShot();return}
     const force=(.82+q.power*.52)*Math.pow(.84,q.count);
     splash(q.x,q.z,force);
+    parent.waterPlay?.worlds.lake?.disturb(q.x,q.z,force,'stone',q.vx,q.vz);
     parent.waterPlay?.worlds.lake?.spray.burst(q.x,q.z,force,17,'stone',[q.vx,q.vy-9.81*q.time,q.vz]);
     q.count++;
     const record=q.count>best;

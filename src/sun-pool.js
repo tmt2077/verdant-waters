@@ -47,7 +47,9 @@ export async function createSunPool(shared,lake,spectrum,fluid) {
     pass.setPipeline(p2);pass.setBindGroup(0,resolve);pass.dispatchWorkgroups(w/8,h/8);
     pass.end();
   }
-  return {view,update,rect:{buffer:uniform,size:16}};
+  const light={view,update,rect:{buffer:uniform,size:16}};
+  (shared.sunPools??={})[lake?'lake':'falls']=light;
+  return light;
 }
 
 const projection=/* wgsl */ `

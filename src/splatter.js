@@ -1,3 +1,4 @@
+import {respiration} from './respire.js';
 // Local splash dynamics, in metres, seconds and Y-up world coordinates.
 // Coherent thin sheets exist only for the first part of an impact. The
 // corrugated rim ejects droplets over time. The same packet can entrain
@@ -30,9 +31,10 @@ function rim(s,u,t){
     c*v+s.dx,h-G*t,d*v+s.dz];
 }
 
-export function spraySystem(onRing=()=>{},seed=0x118023){
+export function spraySystem(onRing=()=>{},seed=0x118023,voice,clearSpace){
   const drops=[],sheets=[],blades=new Map();
   let clock=0,shutter=.00386,ringAt=-1,lastX=0,lastZ=0;
+  const breath=respiration(bead,ring,voice,clearSpace);
   function rand(){
     seed=(Math.imul(1664525,seed)+1013904223)>>>0;
     return seed/4294967296;
@@ -41,6 +43,7 @@ export function spraySystem(onRing=()=>{},seed=0x118023){
   function bead(x,y,z,vx,vy,vz,r,style=DROP,delay=0,alpha=1,life=1.6,second=false){
     if(drops.length>=CAP||r<=.00021)return;
     drops.push({x,y,z,vx,vy,vz,r,style,alpha,seed:rand()*TAU,age:-delay,end:life,second});
+    return drops[drops.length-1];
   }
   function ring(x,z,power){
     if(clock<ringAt||clock<ringAt+.113&&hypot(lastX-x,lastZ-z)<.28)return;
@@ -238,6 +241,7 @@ export function spraySystem(onRing=()=>{},seed=0x118023){
   }
   function advance(dt){
     clock+=dt;
+    breath.tick(dt);
     bladeStep(dt);
     for(let i=sheets.length-1;i>=0;i--){
       const s=sheets[i];s.age+=dt;
@@ -249,20 +253,13 @@ export function spraySystem(onRing=()=>{},seed=0x118023){
       if(d.age<0)continue;
       const h=min(dt,d.age);
       if(d.style===BUBBLE){
-        // Entrained air decelerates, rises and then spreads in the film.
-        const q=exp(-6.38*h),a=d.seed+clock*17.613;
-        d.vy=mix(.066+26.4*d.r,d.vy,q);
-        d.vx*=q;d.vz*=q;
-        d.x+=(d.vx+.038*cos(a))*h;
-        d.z+=(d.vz+.046*sin(a*1.096))*h;
-        d.y+=d.vy*h;
-        if(d.y>=-.21*d.r){
-          d.style=PATCH;d.y=.086*d.r;d.age=0;d.end=.118+.314*rand();
-          d.vx+=.039*cos(a);d.vz+=.039*sin(a);d.vy=0;
-        }
+        breath.advance(d,h);
       }else if(d.style===PATCH){
-        d.x+=d.vx*h;d.z+=d.vz*h;
-        d.vx*=1-h*3.73;d.vz*=1-h*3.73;
+        if(d.tracer)breath.film(d,h);
+        else{
+          d.x+=d.vx*h;d.z+=d.vz*h;
+          d.vx*=1-h*3.73;d.vz*=1-h*3.73;
+        }
       }else{
         // Quadratic drag for a millimetre-scale drop in air. Integrate at
         // the midpoint with small substeps so a 30 Hz frame still catches
@@ -285,14 +282,14 @@ export function spraySystem(onRing=()=>{},seed=0x118023){
   function step(dt){
     if(!Number.isFinite(dt)||dt<=0)return;
     shutter=mix(shutter,limit(dt*.232,.00167,.0059),.224);
-    if(!drops.length&&!sheets.length&&!blades.size){clock+=dt;return}
+    if(!drops.length&&!sheets.length&&!blades.size&&!breath.emitting){clock+=dt;breath.tick(dt);return}
     const h=min(dt,2),n=ceil(h*120);
     for(let i=0;i<n;i++)advance(h/n);
   }
   function clear(){
-    drops.length=0;sheets.length=0;blades.clear();ringAt=-1;clock=0;
+    breath.reset();drops.length=0;sheets.length=0;blades.clear();ringAt=-1;clock=0;
   }
-  return {burst,oar,step,clear,drops,sheets,get time(){return clock},get shutter(){return shutter},
+  return {burst,oar,step,clear,drops,sheets,exhale:breath.exhale,gulp:breath.gulp,mouth:breath.mouth,breath,get time(){return clock},get shutter(){return shutter},
     get active(){return !!(drops.length||sheets.length)}};
 }
 
@@ -555,6 +552,69 @@ fn glassAlpha(p:vec3f,mirror:bool)->f32{
   let eyeDot=sat(-safe(p-c.eye.xyz).y);
   return .037+.573*pow(1.-eyeDot,4.58);
 }
+// An air pocket reflected back into water: the rim passes through the
+// critical angle and the centre is a diverging lens. Refract again where
+// the ray leaves the far side of the actual pressure-flattened ellipsoid.
+fn airOptics(p:vec3f,uv:vec2f,n:vec3f,axis:vec3f,ratio:f32,center:vec3f,px:f32,cap:bool)->vec3f{
+  let i=safe(p-c.eye.xyz);
+  let mu=sat(-dot(n,i));
+  let eta=1.333;
+  let k=1.-eta*eta*(1.-mu*mu);
+  let critical=smoothstep(-.034-.41/max(1.,px),.054+.41/max(1.,px),k);
+  let exitCos=sqrt(max(.0,k));
+  let rs=(eta*mu-exitCos)/max(.001,eta*mu+exitCos);
+  let rp=(mu-eta*exitCos)/max(.001,mu+eta*exitCos);
+  let fresnel=1.-critical*(1.-sat(.5*(rs*rs+rp*rp)));
+  let t=select(i,refract(i,n,eta),k>.0);
+  let q=p-center;
+  let rel=q+axis*((ratio-1.)*dot(q,axis));
+  let td=t+axis*((ratio-1.)*dot(t,axis));
+  let distanceInside=max(.0,-2.*dot(rel,td)/max(.001,dot(td,td)));
+  let other=q+t*distanceInside;
+  let farNormal=safe(other+axis*((ratio*ratio-1.)*dot(axis,other)));
+  let through=refract(t,-farNormal,1./eta);
+  let bend=select(i,through,k>.0);
+  let scale=clamp(distance(p,c.eye.xyz)*.317,.039,.631);
+  let formed=smoothstep(.77,4.92,px);
+  let span=mix(.0034,.039,formed);
+  let disp=toUV(c.vp*vec4f(p+bend*scale,1.))-uv;
+  let shift=disp*min(1.,span/max(.0001,length(disp)));
+  let glass=cover(clamp(uv+shift,vec2f(.002),vec2f(.998)));
+  let incoming=cover(uv);
+  let r=reflect(i,n);
+  let rp0=c.vp*vec4f(p+r*scale*2.97,1.);
+  let ruv=toUV(rp0);
+  let bounce=cover(clamp(ruv,vec2f(.002),vec2f(.998)));
+  let bank=mix(vec3f(.007,.031,.027),vec3f(.009,.067,.091),c.bounds.z);
+  let skyVisibility=smoothstep(.628,.794,r.y);
+  let bounceAt=cover(clamp(uv+vec2f(-r.x,r.y)*(.064+.39*distance(p,c.eye.xyz)),vec2f(.003),vec2f(.997)));
+  let env=mix(bank*.482+.664*bounceAt,bounce,.75*visible(ruv)*step(.01,rp0.w));
+  let portion=lightAt(p);
+  let lit=.101+.899*portion;
+  let shadow=exp(-.18*abs(p.y));
+  let sunXZ=c.sun.xz*.75019;
+  let sun=vec3f(sunXZ.x,sqrt(max(.01,1.-dot(sunXZ,sunXZ))),sunXZ.y);
+  let bright=sat(dot(r,sun));
+  let spark=pow(bright,mix(17.,166.,formed));
+  let canopy=p+r*min(3.87,-p.y/max(.079,r.y));
+  let coverLight=lightAt(canopy);
+  let mist=clamp(.324*lit+.738*coverLight,.043,1.);
+  let fade=smoothstep(.049,1.26,abs(p.y));
+  let ceiling=vec3f(.339,.527,.633)*(.187+.91*mist)*(.797+.174*fade);
+  let reflected=mix(env,env*.49+ceiling,skyVisibility);
+  let tint=mix(vec3f(.613,.811,.752),vec3f(.647,.871,.973),c.bounds.z);
+  let window=pow(sat(r.y),6.21);
+  let secondary=pow(sat(-dot(through,sun)),32.)*critical;
+  let mirror=reflected+(.069+.34*window)*skyVisibility*tint*shadow*(.234+.81*mist);
+  let coating=select(.0,.17,cap);
+  let body=mix(glass*vec3f(.969,.991,1.007),mirror,max(coating,fresnel));
+  let line=pow(sat(1.-abs(k)*3.),2.)*formed;
+  let spill=pow(sat(-dot(n,sun)*.951+.218*mu),12.)*.112;
+  let key=(.128+.872*lit)*(.34+3.739*formed)*spark+.061*line+.168*secondary+spill;
+  let film=body+tint*(key+.058*window+.133*(1.-formed)*skyVisibility);
+  let lengthLoss=exp(-distance(p,c.eye.xyz)*.151);
+  return mix(incoming,film,clamp(.95*lengthLoss+.051,.13,.981));
+}
 struct BeadVertex{
   @builtin(position) clip:vec4f,
   @location(0) @interpolate(flat) center:vec4f,
@@ -562,6 +622,7 @@ struct BeadVertex{
   @location(2) @interpolate(flat) sizes:vec4f,
   @location(3) @interpolate(flat) attr:vec4f,
   @location(4) @interpolate(linear) local:vec2f,
+  @location(5) @interpolate(flat) seconds:f32,
 }
 @vertex fn ellipsoid(@builtin(vertex_index) v:u32,@builtin(instance_index) j:u32)->BeadVertex{
   let count=u32(c.settings.y+.1);
@@ -580,7 +641,7 @@ struct BeadVertex{
   let pixel=max(.00001,q.w/c.screen.z);
   let radius=b.sphere.w/pixel;
   let minor=max(.602,radius*inverseSqrt(b.details.z));
-  let width=minor+.82;
+  let width=minor*select(1.,1.153,b.details.y>1.5)+.82;
   let streak=min(32.,span*len);
   let major=max(width,radius*b.details.z+.82);
   let lt=array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.),
@@ -594,13 +655,21 @@ struct BeadVertex{
   let ratio=1./max(.153,b.details.z*sqrt(b.details.z));
   return BeadVertex(q,vec4f(p,minor*pixel),vec4f(velocity,b.velocity.w),
     vec4f(ratio,pixel,streak,min(span,streak/max(len,.0001))),
-    vec4f(radius,b.details.y,select(0.,1.,reflecting),b.details.x),local);
+    vec4f(radius,b.details.y,select(0.,1.,reflecting),b.details.x),local,b.details.w);
 }
 @fragment fn droplet(d:BeadVertex)->@location(0) vec4f{
   let uv=d.clip.xy/c.screen.xy;
   let dir=eyeRay(uv);
   let motion=d.sizes.z;
-  let axis=select(safe(d.vel.xyz),vec3f(0.,1.,0.),d.attr.y>1.5);
+  let gas=d.attr.y>1.5&&d.attr.y<2.5;
+  let swell=smoothstep(.0017,.0064,d.center.w);
+  let phase=d.attr.w+(.78+.051*d.attr.w)*d.seconds;
+  var axis=safe(d.vel.xyz);
+  if(d.attr.y>1.5){
+    let spin=phase*9.17+sin(phase*4.26);
+    let tilt=(vec2f(.336*cos(spin),.273*sin(spin*1.16))+.16*d.vel.xz)*swell;
+    axis=safe(vec3f(tilt.x,1.,tilt.y));
+  }
   // Intersect the finite shutter interval with the projected chord. The
   // mean exposure point avoids stretching a line of identical highlights.
   let mx=max(.001,motion);
@@ -620,7 +689,27 @@ struct BeadVertex{
   let mid=dot(rd,rel)*inv;
   let radial=mid*rd-rel;
   let pixel=d.sizes.y;
-  let radius=d.center.w;
+  var radius=d.center.w;
+  var ripple=vec3f(.0);
+  if(gas&&swell>.0&&d.attr.x>.9){
+    let oblate=swell*smoothstep(.86,8.17,d.attr.x);
+    let axisU=safe(cross(axis,vec3f(.84,.002,.531)));
+    let axisV=cross(axisU,axis);
+    let rawCoord=clamp(radial/max(.000001,d.center.w),vec3f(-1.35),vec3f(1.35));
+    let u=dot(rawCoord,axisU);let v=dot(rawCoord,axisV);
+    let w=dot(rawCoord,axis);
+    let bulge=.079*sin(11.93*phase);
+    let skew=.109*cos(18.17*phase);
+    let flatten=.084*sin(26.43*phase);
+    let angle=4.167*phase+3.84*u+2.317*v;
+    let cap=smoothstep(.027,.893,-w);
+    let skirt=cap*(.105+.088*sin(angle));
+    let contour=1.+oblate*(bulge*(u*u-v*v)+skew*u*v+flatten*w*(1.-w*w)-skirt);
+    let flank=.088*cap*cos(angle);
+    ripple=(axisU*(2.*bulge*u+skew*v-3.84*flank)+axisV*(skew*u-2.*bulge*v-2.317*flank)+
+      axis*(flatten*(1.-3.*w*w)+.73*skirt))*oblate;
+    radius*=clamp(contour,.765,1.149);
+  }
   let radiusPx=radius/pixel;
   let r2=dot(radial,radial);
   let coverage=1.-smoothstep(radiusPx-.61,radiusPx+.577,sqrt(max(.0,r2))/pixel);
@@ -631,16 +720,22 @@ struct BeadVertex{
   let ghost=d.attr.z>.5;
   if(hidden(d.clip,point,ghost)){discard;}
   let raw=radial-rd*chord;
-  let n=safe(raw-axis*(a*dot(axis,raw)));
+  let n=safe(raw-axis*(a*dot(axis,raw))-d.center.w*ripple);
   let glyph=d.attr.y;
   let bubble=glyph>1.5;
   let air=select(.013,.087,glyph>.5);
   let froth=select(air,.033+.084*step(2.5,glyph),bubble);
-  let shade=waterGlass(point,uv,n,d.attr.x,froth,1.,bubble,ghost);
+  var shade=vec3f(0.);
+  if(bubble&&c.eye.y<0.){
+    shade=airOptics(point,uv,n,axis,d.sizes.x,center,d.attr.x,glyph>2.5);
+  }else{
+    shade=waterGlass(point,uv,n,d.attr.x,froth,1.,bubble,ghost);
+  }
   let small=sat(d.attr.x*d.attr.x/.641);
   let expose=sat(last-first+.112);
   let exposure=mix(1.,sqrt(expose),smoothstep(.451,2.176,motion));
   var opacity=d.vel.w*coverage*small*exposure*glassAlpha(point,ghost);
+  if(gas&&c.eye.y<0.){opacity*=smoothstep(.038,.091,mid);}
   if(bubble&&c.eye.y>0.){opacity*=exp(-abs(center.y)*8.21);}
   if(c.eye.y<0.&&center.y>0.){opacity*=smoothstep(.66,.759,dir.y);}
   if(!bubble){opacity*=smoothstep(-.001,.0023,select(point.y,-point.y,ghost));}
@@ -770,6 +865,7 @@ export function createSprayRenderer(shared){
     const {result,depth,scene,mirror}=buffers;
     stats.air=stats.triangles=stats.copied=0;
     if(bound&&bound!==result)release();
+    sim?.breath?.observe(real,sim.time);
     if(!sim?.active){
       if(scratch&&++idle>174)release();
       return;
@@ -810,7 +906,7 @@ export function createSprayRenderer(shared){
     }
     for(const d of sim.drops){
       if(d.age<=0||count>=maxItems)continue;
-      const grow=d.style===PATCH?1.-.54*curve(d.age/d.end):1;
+      const grow=d.style===PATCH?(d.tracer?1.+.124*curve(8.21*d.age)-.27*curve((d.age/d.end-.891)*9.17):1.-.54*curve(d.age/d.end)):1;
       const radius=d.r*grow;
       const r=bounds(d.x,d.y,d.z,radius);
       if(!r)continue;
@@ -820,9 +916,9 @@ export function createSprayRenderer(shared){
       // surface they spread and thin, then disappear as the film breaks.
       const swell=curve((d.r-.00141)/.0048);
       const stretch=d.style===PATCH?.574-.24*curve(d.age/d.end):
-        d.style===BUBBLE?1.-swell*(.248+.074*sin(46*d.age+d.seed)):1.+(.091+.509*exp(-17.*d.age))*limit(speed*.49)+
+        d.style===BUBBLE?1.-swell*(.279+.082*sin((22.8+.46*d.seed)*d.age+d.seed)+.036*sin(d.age*33.7+d.seed*2.92)):1.+(.091+.509*exp(-17.*d.age))*limit(speed*.49)+
         .069*(1.+sin(47*d.age+d.seed))*exp(-5*d.age);
-      const fade=curve(1.8*(r-threshold)+.21)*curve((d.end-d.age)*8.1);
+      const fade=curve(1.8*(r-threshold)+.21)*curve((d.end-d.age)*(d.style===PATCH&&d.tracer?42.:8.1));
       const b=12*count++;
       beads[b]=d.x;beads[b+1]=d.y;beads[b+2]=d.z;beads[b+3]=radius;
       beads[b+4]=d.vx;beads[b+5]=d.vy;beads[b+6]=d.vz;beads[b+7]=d.alpha*fade;

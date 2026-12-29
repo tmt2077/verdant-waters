@@ -16,6 +16,7 @@ struct Call { count:u32, instances:atomic<u32>, first:u32, vertex:i32, start:u32
 @group(0) @binding(4) var<storage,read> candidates:array<Candidate>;
 @group(0) @binding(5) var<storage,read_write> positions:array<Placement>;
 @group(0) @binding(6) var<storage,read_write> calls:array<Call>;
+@group(0) @binding(7) var<storage,read_write> history:array<u32>;
 var<workgroup> maximum:atomic<u32>;
 @compute @workgroup_size(8,8)
 fn reduce(@builtin(global_invocation_id) p:vec3u,@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) tile:vec3u){
@@ -64,13 +65,24 @@ fn compact(@builtin(global_invocation_id) p:vec3u){
   let extent=vec3f(t.axisX.w,t.axisY.w,t.axisZ.w);
   let mirror=camera.modes.x>.5;
   let sun=camera.modes.y>.5;
-  if(mirror && select(t.box.y-extent.y>.025,t.box.y+extent.y<-.025,eye.y<0.)){return;}
   let dist=distance(eye,t.sphere.xyz);
   let size=t.sphere.w*camera.eyeScale.w;
   if(!sun && size<dist*select(.006,.015,mirror)){return;}
 
-  let low=!sun && t.groups.w!=0u && size<dist*select(.080,.177,mirror);
-  if(t.groups.w!=0u && (t.groups.w==2u)!=low){return;}
+  if(t.groups.w!=0u){
+    var low=false;
+    if(!sun){
+      // Project the actual radius into pixels of this target, allowing
+      // separately for its FOV, reflection overscan and physical resolution.
+      let old=history[p.x];
+      let hold=select(1.,select(.939,1.065,old==2u),old!=0u);
+      let radius=select(t.offset.w,t.box.w,mirror);
+      low=size*camera.modes.z < dist*radius*hold;
+      history[p.x]=select(1u,2u,low);
+    }
+    if((t.groups.w==2u)!=low){return;}
+  }
+  if(mirror && select(t.box.y-extent.y>.025,t.box.y+extent.y<-.025,eye.y<0.)){return;}
   for(var plane=0u;plane<6u;plane++){
     let q=camera.planes[plane];
     if(dot(q,vec4f(t.sphere.xyz,1.)) < -t.sphere.w-.002){return;}
@@ -91,8 +103,15 @@ const partitions={
   Oak:[3,3,3],Bamboo:[2,4,2],Crown:[2,2,2],Trunk:[2,2,2],
   SwordFern:[2,3,2],BroadFrond:[3,2,2],CoveBracken:[4,3,4],IvyRunner:[1,3,1]
 };
-export function branchRanges(name,level,read){
-  const dims=partitions[name];
+// Pixel radii at which a secondary mesh preserves the canopy profile.
+const radius={
+  Oak:307,Crown:279,Trunk:293,Bamboo:183,Culms:144,
+  SwordFern:107,BroadFrond:118,CoveBracken:157,IvyRunner:114,
+  Shrub:85,Brush:74,Birdnest:74,Frond:66,Liana:87,
+  RibbonGrass:52,Pondweed:56,Arum:63,Vine:78
+};
+export function branchRanges(name,level,read,lod=0){
+  const dims=lod?[2,2,2]:partitions[name];
   if(!dims||level.i[1]<(level.small?2:4)*3*1500)return;
   const vb=read(level.v),ib=read(level.i);
   const p=new Float32Array(vb.buffer,vb.byteOffset,vb.length/4);
@@ -185,7 +204,7 @@ export function foliageVisibility(device,source,models,read){
   const storage=(binding,type='storage')=>({binding,visibility:stage,buffer:{type}});
   const layout=device.createBindGroupLayout({entries:[
     storage(0,'uniform'),{binding:1,visibility:stage,texture:{sampleType:'depth'}},
-    {binding:2,visibility:stage,sampler:{type:'non-filtering'}},storage(3),storage(4,'read-only-storage'),storage(5),storage(6)
+    {binding:2,visibility:stage,sampler:{type:'non-filtering'}},storage(3),storage(4,'read-only-storage'),storage(5),storage(6),storage(7)
   ]});
   const pipeLayout=device.createPipelineLayout({bindGroupLayouts:[layout]});
   const init=entryPoint=>device.createComputePipeline({layout:pipeLayout,compute:{module,entryPoint}});
@@ -200,6 +219,7 @@ export function foliageVisibility(device,source,models,read){
     list.push(model);
     const box=bounds(item,read);
     const n=model.instances.length;
+    const threshold=radius[model.name]||68;
     slots=max(slots,n);
     const addRange=(parts,local,lod)=>{
       const first=indirect.length/5,offset=capacity;
@@ -211,16 +231,16 @@ export function foliageVisibility(device,source,models,read){
       for(const inst of model.instances){
         const {center,extent}=worldBox(inst,local,item),m=inst.m;
         records.push(m[0],m[1],m[2],extent[0],m[3],m[4],m[5],extent[1],m[6],m[7],m[8],extent[2],
-          m[9],m[10],m[11],0,...center,0,...inst.center,inst.r,first,parts.length,offset,model.hasLod?1+lod:0);
+          m[9],m[10],m[11],threshold,...center,threshold*1.14,...inst.center,inst.r,first,parts.length,offset,model.hasLod?1+lod:0);
       }
     };
     for(let lod=0;lod<=(model.hasLod?1:0);lod++){
       const whole=[];
       for(const part of model.parts){
         const mesh=part.levels[lod]||part.levels[0];
-        if(!lod && mesh.ranges){
-          for(const r of mesh.ranges)addRange([{mat:part.mat,mesh,first:r.first,count:r.count}],r.box,lod);
-        }else whole.push({mat:part.mat,mesh,count:mesh.count});
+        if(mesh.ranges){
+          for(const r of mesh.ranges)addRange([{mat:part.mat,kind:part.kind,mesh,first:r.first,count:r.count}],r.box,lod);
+        }else whole.push({mat:part.mat,kind:part.kind,mesh,count:mesh.count});
       }
       if(whole.length)addRange(whole,box,lod);
     }
@@ -232,20 +252,22 @@ export function foliageVisibility(device,source,models,read){
   const matrices=device.createBuffer({size:capacity*48,usage:B.STORAGE|B.VERTEX});
   const calls=device.createBuffer({size:original.size,usage:B.STORAGE|B.COPY_DST|B.INDIRECT|B.COPY_SRC});
   const passes=new Map();
-  function prepare(enc,state,cam,depth,detail,mirror,sun,planes){
+  function prepare(enc,state,cam,depth,detail,mirror,sun,planes,mobile=false){
     let view=passes.get(state);
     if(!view||view.depth!==depth){
-      view?.levels.destroy();view?.uniform.destroy();
+      view?.levels.destroy();view?.uniform.destroy();view?.history.destroy();
       const w=Math.ceil(depth.width/16),h=Math.ceil(depth.height/16);
       const levels=device.createBuffer({size:w*h*4,usage:B.STORAGE});
+      const history=device.createBuffer({size:capacity*4,usage:B.STORAGE});
       const uniform=device.createBuffer({size:192,usage:B.UNIFORM|B.COPY_DST});
       const group=device.createBindGroup({layout,entries:[{buffer:uniform},depth.createView(),point,{buffer:levels},
-        {buffer:candidates},{buffer:matrices},{buffer:calls}].map((resource,binding)=>({binding,resource}))});
-      view={depth,w,h,levels,uniform,group,constants:new Float32Array(48)};
+        {buffer:candidates},{buffer:matrices},{buffer:calls},{buffer:history}].map((resource,binding)=>({binding,resource}))});
+      view={depth,w,h,levels,uniform,history,group,constants:new Float32Array(48)};
       passes.set(state,view);
     }
     const {constants:a,uniform,group,w,h}=view;
     a.set(cam.vp);a.set(cam.eye,16);a[19]=detail;a[20]=+mirror;a[21]=+sun;
+    a[22]=.5*depth.height*Math.hypot(cam.vp[1],cam.vp[5],cam.vp[9])*(mobile?.69:1);
     for(let i=0;i<6;i++)a.set(planes[i],24+i*4);
     device.queue.writeBuffer(uniform,0,a);
     enc.copyBufferToBuffer(original,0,calls,0,calls.size);
@@ -254,23 +276,27 @@ export function foliageVisibility(device,source,models,read){
     pass.setPipeline(compact);pass.dispatchWorkgroups(Math.ceil(raw.length/28/64));pass.end();
   }
   const bundles=new Map();
-  function draw(pass,pipeline,state,formats){
+  function draw(pass,pipeline,state,formats,variants){
     let bundle=bundles.get(state);
     if(!bundle){bundle=new Map();bundles.set(state,bundle)}
-    let buffer=bundle.get(pipeline);
+    const key=variants||pipeline;
+    let buffer=bundle.get(key);
     if(!buffer){
       const encoder=device.createRenderBundleEncoder({colorFormats:formats,depthStencilFormat:'depth32float'});
-      record(encoder,pipeline,state);
-      buffer=encoder.finish();bundle.set(pipeline,buffer);
+      record(encoder,pipeline,state,variants);
+      buffer=encoder.finish();bundle.set(key,buffer);
     }
     pass.executeBundles([buffer]);
   }
-  function record(pass,pipeline,state){
+  function record(pass,pipeline,state,variants){
+    let current=pipeline;
     pass.setPipeline(pipeline);pass.setBindGroup(0,state.bg);
     for(const group of sets){
       pass.setVertexBuffer(1,matrices,group.offset*48);
       for(const part of group.parts){
         const {mesh}=part;
+        const next=variants?.[part.kind]||pipeline;
+        if(next!==current){pass.setPipeline(next);current=next;}
         pass.setBindGroup(1,part.mat);pass.setVertexBuffer(0,mesh.v);
         pass.setIndexBuffer(mesh.i,mesh.format);
         pass.drawIndexedIndirect(calls,part.at);
@@ -278,7 +304,7 @@ export function foliageVisibility(device,source,models,read){
     }
   }
   function destroy(){
-    for(const view of passes.values()){view.levels.destroy();view.uniform.destroy()}
+    for(const view of passes.values()){view.levels.destroy();view.uniform.destroy();view.history.destroy()}
     passes.clear();candidates.destroy();original.destroy();calls.destroy();matrices.destroy();
   }
   return {prepare,draw,destroy,opaque,list,slots,calls,sets};

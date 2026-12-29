@@ -1,9 +1,11 @@
+override materialKind:f32=-1.;
+override maskedDepth:bool=false;
 @group(1) @binding(0) var albedo:texture_2d<f32>;
 @group(1) @binding(1) var normalTex:texture_2d<f32>;
 @group(1) @binding(2) var<uniform> mat:vec4f;
 struct VOut {
   @location(4) @interpolate(flat) slot:u32,
-  @builtin(position) clip:vec4f,
+  @invariant @builtin(position) clip:vec4f,
   @location(0) pos:vec3f, @location(1) n:vec3f,
   @location(2) uv:vec2f, @location(3) tint:vec3f
 }
@@ -26,13 +28,14 @@ fn bend(p:vec3f,eye:vec3f)->vec3f{
 }
 @vertex fn place(@builtin(instance_index) slot:u32,@location(0) local:vec3f,@location(1) normal:vec4f,@location(2) uv:vec2f,
   @location(3) X:vec3f,@location(4) Y:vec3f,@location(5) Z:vec3f,@location(6) origin:vec3f)->VOut{
+  let sourceKind=select(mat.x,materialKind,materialKind>=0.);
   let m=mat3x3f(X,Y,Z);
   var p=origin+m*local;
   var transform=m;
   let seed=hash(origin.xz+.617);
   let t=f.eye.w;
-  let wetHerb=mat.x==14.||mat.x==21.||mat.x==12.;
-  let shoreHerb=mat.x==20.||mat.x==15.||mat.x==29.||mat.x==32.;
+  let wetHerb=sourceKind==14.||sourceKind==21.||sourceKind==12.;
+  let shoreHerb=sourceKind==20.||sourceKind==15.||sourceKind==29.||sourceKind==32.;
   if(wetHerb||shoreHerb){
     // Shared displacement per shoot. The root remains locked into the bed,
     // while neighbouring stems lean differently into the spring current.
@@ -52,7 +55,7 @@ fn bend(p:vec3f,eye:vec3f)->vec3f{
       p+=stream*strength*select(.246,1.,wetHerb);
     }
   }
-  let conifer=mat.x==5.||mat.x==28.||mat.x==30.||(mat.x==1.&&mat.w>1.5);
+  let conifer=sourceKind==5.||sourceKind==28.||sourceKind==30.||(sourceKind==1.&&mat.w>1.5);
   if(conifer){
     // A given tree's bare scaffold and needle sprays use the same local
     // deformation. Long arcs get more sag and the growing leader more wind.
@@ -83,21 +86,21 @@ fn bend(p:vec3f,eye:vec3f)->vec3f{
     let w=t*.82+p.z*1.28+p.x*.77;
     let flutter=.48*sin(w)+.23*sin(w*2.17+p.y*3.61)+.29*sin(t*1.18+p.z*2.38);
     // Rotation is pinned at the petiole. The parent wood does not move.
-    let broad=mat.x==6.||mat.x==11.||mat.x==18.;
+    let broad=sourceKind==6.||sourceKind==11.||sourceKind==18.;
     let turn=select(1.,.73*uv.y*uv.y,broad);
     let amp=mat.y*turn*sat(local.y*.9+.15);
     p+=vec3f(flutter,.28*sin(w*1.4),.66*cos(w+.4))*amp;
   }
   // The branch, ivy and blade on a given old tree bend together. Rotation
   // is based on the trunk origin, so separate material sections stay seamed.
-  if(mat.x>=22.&&mat.x<=25.&&f.screen.z<1.5){
+  if(sourceKind>=22.&&sourceKind<=25.&&f.screen.z<1.5){
     let h=sat(local.y*.196);
     let phase=t*.657+seed*6.283+p.z*.089+p.x*.271;
     let sway=.043*sin(phase)+.012*sin(phase*1.94+local.z*.16);
-    let leafWind=select(.0,.007*(sin(phase*2.21+p.y*.97)+.36*cos(t*1.9+local.x*1.71)),mat.x>=23.);
+    let leafWind=select(.0,.007*(sin(phase*2.21+p.y*.97)+.36*cos(t*1.9+local.x*1.71)),sourceKind>=23.);
     p+=m*(vec3f(1.,-.114,.418)*sway+vec3f(.83,.519,.243)*leafWind)*h*h;
   }
-  if(mat.x==13.){
+  if(sourceKind==13.){
     let theta=t*(.223+.056*seed);
     let lateral=normalize(X);
     let forward=-normalize(Z);
@@ -120,7 +123,7 @@ fn bend(p:vec3f,eye:vec3f)->vec3f{
   var apparent=p;
   if(f.screen.z<.5){apparent=bend(p,f.eye.xyz);}
   let tint=mix(1.,normal.w*1.8142857,mat.z);
-  let branch=select(local.y,length(local.xz),mat.x==5.);
+  let branch=select(local.y,length(local.xz),sourceKind==5.);
   return VOut(slot+1u,f.vp*vec4f(apparent,1.),p,n,uv,vec3f(tint,seed,branch));
 }
 fn masked(kind:f32)->bool{
@@ -265,7 +268,8 @@ fn gravelCrown(q:vec2f,view:vec2f)->vec4f{
   return select(x,y,y.z<x.z);
 }
 fn lightGround(v:VOut)->vec4f{
-  let p=v.pos;let uv=v.uv;let kind=select(mat.x,7.,mat.x==31.);
+  let sourceKind=select(mat.x,materialKind,materialKind>=0.);
+  let p=v.pos;let uv=v.uv;let kind=select(sourceKind,7.,sourceKind==31.);
   let leaf=masked(kind)||kind==6.||kind==11.||kind==12.||kind==14.||kind==15.||kind==18.||kind==20.||kind==21.;
   let V=normalize(f.eye.xyz-p);
   let L=f.sun.xyz;
@@ -298,7 +302,7 @@ fn lightGround(v:VOut)->vec4f{
     let width=.006+.080*pow(max(.0,sin(blade*3.14159)),.624);
     st=vec2f(shaft+(uv.x-.5)*2.*width,.346-.317*blade);
   }
-  if(mat.x==31.){
+  if(sourceKind==31.){
     st=vec2f(uv.x*2.,uv.y*.629)+vec2f(.376,.307);
   }
   let gu=dpdx(st);let gv=dpdy(st);
@@ -348,6 +352,7 @@ fn lightGround(v:VOut)->vec4f{
   let nearTree=kind==6.||kind==11.;
   let footprint=fwidth(uv);
   let footprintM=length(fwidth(p));
+  if(!maskedDepth){
   if(f.screen.z==1. && select(p.y>.007,p.y<-.007,f.eye.y<0.)){discard;}
   if(f.eye.y<0.&&f.screen.z==0.&&p.y<0.){discard;}
   if(f.screen.z==4.&&p.y>0.){discard;}
@@ -364,6 +369,7 @@ fn lightGround(v:VOut)->vec4f{
     // Interleaved noise stays at a single sample even as a leaf touches the eye.
     let grain=fract(52.982*fract(dot(floor(v.clip.xy),vec2f(.06711056,.00583715))));
     if(grain>smoothstep(.044,.103,d)){discard;}
+  }
   }
   let seed=v.tint.y;
   let strength=v.tint.x;
@@ -861,7 +867,7 @@ fn lightGround(v:VOut)->vec4f{
       N=normalize(N+nearBark*vec3f(ridges.g-.5,cells.x-.47,cells.b-.5)*.713);
     }
   }
-  if(mat.x==31.){
+  if(sourceKind==31.){
     let oldBark=volume(p*vec3f(.73,.263,.91));
     let mould=volume(p*vec3f(1.62,1.342,1.837));
     let mossZone=(1.-smoothstep(.62,2.47,p.y))*.43+.171*n0.y;
@@ -1038,7 +1044,7 @@ fn lightGround(v:VOut)->vec4f{
     let skim=smoothstep(.513,.739,rind.g*.53+rind.r*.316+.38*rind.a);
     // A narrow glint catches droplets on the sunward twigs. The ridge moves
     // with the eye, with individual points broken up by the grain of the bark.
-    if(mat.x==31.){
+    if(sourceKind==31.){
       let silver=smoothstep(.53,.82,n0.y)*sun;
       let glancing=smoothstep(.52,.911,1.-nv);
       c*=vec3f(.127,.119,.153)+vec3f(.611,.669,.733)*silver*(.381+.619*glancing);
@@ -1059,7 +1065,7 @@ fn lightGround(v:VOut)->vec4f{
     let lowWood=(1.-smoothstep(.169,.398,p.y))*(1.-smoothstep(.092,.387,max(.0,-p.y)));
     let soaked=(1.-.773*smoothstep(.36,.76,n0.y));
     c*=1.-lowWood*vec3f(.824,.867,.947)*soaked;
-    if(mat.x!=31.){
+    if(sourceKind!=31.){
       let splinter=smoothstep(.307,.697,p.x)*(1.-smoothstep(.989,1.167,p.x));
       let tip=splinter*bell((p.y-.038)*18.49)*bell(p.z*4.167);
       c+=vec3f(3.47,3.136,2.061)*tip*(.181+.819*sun)*(.439+.913*hemi);
@@ -1283,3 +1289,26 @@ struct SurveyOutput { @location(0) value:vec4f,@location(1) slot:u32 }
 @fragment fn sky(v:ScreenVert)->@location(0) vec4f{return lightSky(v);}
 @fragment fn sampleGround(v:VOut)->SurveyOutput{return SurveyOutput(lightGround(v),v.slot);}
 @fragment fn sampleSky(v:ScreenVert)->SurveyOutput{return SurveyOutput(lightSky(v),0u);}
+// Depth-only pass for repeated fir sprays. Match the colour shader's
+// footprint and opacity thresholds, including the central stem region.
+@fragment fn pineDepth(v:VOut){
+  let uv=v.uv;
+  let gu=dpdx(uv);let gv=dpdy(uv);
+  let area=abs(gu.x*gv.y-gu.y*gv.x);
+  let major=max(dot(gu,gu),dot(gv,gv));
+  let anisotropy=clamp(sqrt(area/max(major,1e-9))*.71,.083,.613);
+  let a=textureSampleGrad(albedo,tiled,uv,gu*anisotropy,gv*anisotropy).a;
+  let d=distance(f.eye.xyz,v.pos);
+  if(d<.103&&f.screen.z<.5){let grain=fract(52.982*fract(dot(floor(v.clip.xy),vec2f(.06711056,.00583715))));if(grain>smoothstep(.044,.103,d)){discard;}}
+  if(f.screen.z==1. && select(v.pos.y>.007,v.pos.y<-.007,f.eye.y<0.)){discard;}
+  if(f.eye.y<0.&&f.screen.z==0.&&v.pos.y<0.){discard;}
+  if(f.screen.z==4.&&v.pos.y>0.){discard;}
+  if(uv.x<1.&&a<mix(.556,.369,smoothstep(13.,83.,d))){discard;}
+}
+
+@fragment fn stemDepth(v:VOut){
+  let p=v.pos;
+  if(f.screen.z==1. && select(p.y>.007,p.y<-.007,f.eye.y<0.)){discard;}
+  if(f.eye.y<0.&&f.screen.z==0.&&p.y<0.){discard;}
+  if(f.screen.z==4.&&p.y>0.){discard;}
+}

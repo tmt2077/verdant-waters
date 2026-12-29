@@ -16,7 +16,7 @@ let pinch=null,lastTouch=-Infinity,shiftTimer;
 window.waterQuality=()=>quality;
 const coarse=matchMedia('(pointer:coarse)').matches;
 const lightDevice=coarse||navigator.deviceMemory<=4;
-const sceneFiles={falls:['geometry','shading','skylight','navigation','fallsRays','fallsBed','plunge','headwater','originFX','shaftAir','intake','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine'],lake:['geometry','shading','lakeWorld','lakeMaterials','lakeRays','lakeBed','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine']};
+const sceneFiles={falls:['geometry','shading','skylight','navigation','fallsRays','fallsBed','plunge','headwater','originFX','shaftAir','intake','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine','nishiki'],lake:['geometry','shading','lakeWorld','lakeMaterials','lakeRays','lakeBed','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine','nishiki']};
 const loads={falls:0,lake:0},amount={};
 const playWater=window.waterPlay=expedition({
   scene:()=>page,ready:()=>ready,reveal,read,coarse,sfx:audio,
@@ -281,7 +281,7 @@ async function fullscreen(){
 function help(){
   if(guide.open){guide.close();return}
   stop();if(page==='lake')lake?.pause(true);
-  $('intro').textContent=page==='falls'?(coarse?'用左侧摇杆移动，右侧滑动环顾。点上下箭头升高或潜入水中。':'沿溪飞到瀑布前，潜入水下，再抬头看看树冠的倒影。'):'绕过湖心的倒木，潜入清水看树根和沉木。面朝湖面长按蓄力，松开打水漂。';
+  $('intro').textContent=page==='falls'?(coarse?'用左侧摇杆移动，右侧滑动环顾。点上下箭头升高或下潜。潜入水中后轻点画面吐泡泡。':'沿溪飞到瀑布前，潜入水下，按 Enter 吐泡泡，再抬头看看树冠的倒影。'):'绕过湖心的倒木，潜入清水看树根和沉木。面朝湖面长按蓄力，松开打水漂。';
   $('look').textContent='按住拖动，双击锁定鼠标';
   $('extra').textContent=page==='lake'?'打水漂 / 吐泡泡':'拉近 / 拉远';
   $('how').textContent=page==='lake'?'长按水面或 Enter':'鼠标滚轮';
@@ -377,20 +377,45 @@ document.addEventListener('visibilitychange',()=>{
   if(page==='lake')lake?.pause(guide.open);else begin();
 });
 view.oncontextmenu=e=>e.preventDefault();
+let pendingWater=0;
+function touchStream(px,py,immediate=false){
+  const bounds=view.getBoundingClientRect();
+  const w=bounds.width,h=bounds.height;
+  if(!(w>0&&h>0))return;
+  const p=walk.camera.slice(),a=p[3],b=p[4];
+  const lens=Math.tan((p[5]+clamp((1.5-w/h)*12.,0.,16.))*Math.PI/360);
+  const u=((px-bounds.left)*2.-w)*lens/h;
+  const v=(1.-2.*(py-bounds.top)/h)*lens;
+  const forward=Math.cos(b)-v*Math.sin(b),k=Math.hypot(u,v,1.);
+  const aim=[Math.sin(a)*forward+Math.cos(a)*u,Math.sin(b)+Math.cos(b)*v,-Math.cos(a)*forward+Math.sin(a)*u].map(x=>x/k);
+  const send=()=>{
+    if(ready&&page==='falls'&&!guide.open&&!playWater.active&&!walk.touring)
+      playWater.current?.touchWater(p,aim);
+  };
+  clearTimeout(pendingWater);
+  if(immediate)send();else pendingWater=setTimeout(send,171);
+}
 view.onpointerdown=e=>{
   if(e.pointerType==='touch'){
     lastTouch=performance.now();
     if(locked)document.exitPointerLock();
   }
-  if(!ready||locked)return;
+  if(!ready)return;
+  if(locked){
+    if(e.button===0&&!playWater.active)touchStream(innerWidth*.5,innerHeight*.5,true);
+    return;
+  }
   if(drag){
     if(!pinch&&e.pointerType==='touch'){
+      drag.tap=null;
       pinch={id:e.pointerId,x:e.clientX,y:e.clientY,d:Math.hypot(e.clientX-drag.x,e.clientY-drag.y)};
       view.setPointerCapture(e.pointerId);
     }
     return;
   }
-  drag={id:e.pointerId,x:e.clientX,y:e.clientY};view.setPointerCapture(e.pointerId);
+  const tap=e.button===0&&page==='falls'&&!clean&&!walk.touring&&!playWater.active?
+    {until:e.timeStamp+265,moved:0}:null;
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,tap};view.setPointerCapture(e.pointerId);
 };
 view.onpointermove=e=>{
   if(locked||!drag)return;
@@ -403,14 +428,22 @@ view.onpointermove=e=>{
   }
   if(e.pointerId!==drag.id)return;
   const scale=clamp(1.32/view.clientHeight,.0016,.004)*(e.pointerType==='touch'?1.42:1);
+  if(drag.tap)drag.tap.moved+=Math.hypot(e.clientX-drag.x,e.clientY-drag.y);
   walk.rotate((e.clientX-drag.x)*scale,(e.clientY-drag.y)*scale);
   drag.x=e.clientX;drag.y=e.clientY;
 };
 view.onlostpointercapture=view.onpointerup=view.onpointercancel=e=>{
-  if(e.pointerId===drag?.id){drag=pinch;pinch=null}
+  if(e.pointerId===drag?.id){
+    const tap=drag.tap;
+    if(tap&&e.type==='pointerup'&&e.timeStamp<=tap.until&&
+       tap.moved+Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<9&&page==='falls'&&!playWater.active)
+      touchStream(e.clientX,e.clientY,e.pointerType==='touch');
+    drag=pinch;pinch=null;
+  }
   if(e.pointerId===pinch?.id)pinch=null;
 };
 view.ondblclick=async e=>{
+  clearTimeout(pendingWater);
   if(e.sourceCapabilities?.firesTouchEvents??performance.now()-lastTouch<940)return;
   if(ready&&view.requestPointerLock)try{await view.requestPointerLock()}catch{}};
 document.addEventListener('pointerlockchange',()=>{locked=document.pointerLockElement===view;drag=null;pinch=null;if(!locked)reveal()});

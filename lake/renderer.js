@@ -1,5 +1,6 @@
 // Geometry decoding and mip generation are shared with the ravine renderer.
 import * as M from './mat4.js';
+import {buildStand} from './stand.js';
 import {createMist} from './mist.js';
 import {makeFields,makeVolume} from './spectrum.js';
 import {read} from './media.js';
@@ -67,8 +68,28 @@ export function restoreBasin(axis,height,normal,uv){
       }
     }
   }
-  return {vertex,index};
+  return {vertex,...waterline(index,height)};
 }
+// The basin has an identity transform. Keep one exact index stream with
+// three consecutive spans above the water, crossing it and below it.
+// Margins include the two reflection clip thresholds in lightGround.
+function waterline(index,height){
+  const groups=new Uint8Array(index.length/3);
+  let up=0,wet=0;
+  for(let i=0;i<index.length;i+=3){
+    const a=height[index[i]],b=height[index[i+1]],c=height[index[i+2]];
+    if(Math.min(a,b,c)>.009){up+=3;}
+    else if(Math.max(a,b,c)<-.009){groups[i/3]=2;}
+    else {groups[i/3]=1;wet+=3;}
+  }
+  const out=new Uint32Array(index.length),next=[0,up,up+wet];
+  for(let i=0;i<index.length;i+=3){
+    const kind=groups[i/3],j=next[kind];next[kind]+=3;
+    out[j]=index[i];out[j+1]=index[i+1];out[j+2]=index[i+2];
+  }
+  return {index:out,upper:up+wet,lower:up};
+}
+
 export async function openLake(canvas,progress=()=>{}) {
   const shared=await parent.waterGraphics();
   const {device,adapter,image}=shared;
@@ -123,6 +144,48 @@ export async function openLake(canvas,progress=()=>{}) {
   const inputs=[{arrayStride:20,attributes:[attr(0,0),attr(1,12,'snorm8x4'),attr(2,16,'float16x2')]},
     {arrayStride:48,stepMode:'instance',attributes:[0,1,2,3].map(i=>attr(3+i,12*i))}];
   const ground=pipeline('Lake basin and forest',[common,matLayout],terrain,'place','ground',inputs,[HDR],'write');
+  // Specialize the existing shader for frequently drawn materials. Build in
+  // the background and keep the full shader as the fallback, including ID
+  // and shadow passes. No texture or lighting instructions change.
+  const specialized=[],resolved=[];
+  const canopyDepth=[];
+  const terrainLayout=device.createPipelineLayout({bindGroupLayouts:[common,matLayout]});
+  async function specialize(materialKind){
+    const constants={materialKind};
+    const geometry={
+      layout:terrainLayout,
+      vertex:{module:terrain,entryPoint:'place',buffers:inputs,constants},
+      primitive:{topology:'triangle-list',cullMode:'none'}
+    };
+    const standard={format:Z,depthWriteEnabled:true,depthCompare:'less'};
+    const solid=device.createRenderPipelineAsync({
+      ...geometry,label:'Lake material '+materialKind,
+      fragment:{module:terrain,entryPoint:'ground',targets:[{format:HDR}],constants},
+      depthStencil:standard
+    });
+    if((materialKind===5||materialKind===28)&&!shared.mobile){
+      // Request both halves together. Only publish a depth pipeline after
+      // the matching resolve is ready to preserve every material's coverage.
+      const [plain,visible,depth]=await Promise.all([solid,
+        device.createRenderPipelineAsync({
+          ...geometry,label:'Visible material '+materialKind,
+          fragment:{module:terrain,entryPoint:'ground',targets:[{format:HDR}],constants:{...constants,maskedDepth:1}},
+          depthStencil:{format:Z,depthWriteEnabled:false,depthCompare:'equal'}
+        }),
+        device.createRenderPipelineAsync({
+          ...geometry,label:'Fir coverage',
+          fragment:{module:terrain,entryPoint:materialKind===5?'pineDepth':'stemDepth',targets:[{format:HDR,writeMask:0}]},
+          depthStencil:standard
+        })
+      ]);
+      specialized[materialKind]=plain;resolved[materialKind]=visible;canopyDepth[materialKind]=depth;
+    }else specialized[materialKind]=await solid;
+  }
+  async function warmMaterials(){
+    await Promise.all([5,28,4].map(specialize));
+    for(const kind of shared.mobile?[2,0]:[2,0,1,6,11,20,21])await specialize(kind);
+  }
+  warmMaterials().catch(e=>console.warn('Lake material fallback',e.message));
   const sampledGround=pipeline('Gather terrain ID',[common,matLayout],terrain,'place','sampleGround',inputs,[HDR,'r16uint'],'write');
   const sampledSky=pipeline('Clear terrain ID',[common],terrain,'plane','sampleSky',[],[HDR,'r16uint'],'read');
   const shadow=pipeline('Transmitted sunlight',[sunLayout,matLayout],terrain,'place','shade',inputs,[],'write',2);
@@ -182,20 +245,23 @@ export async function openLake(canvas,progress=()=>{}) {
     }
     maxCount+=instances.length;
     const parts=ref.parts.map(p=>({
-      mat:material(p.mat,p.kind,local),
+      mat:material(p.mat,p.kind,local),kind:p.kind??materials[p.mat].kind,
       levels:p.levels.map(l=>{
-        const {vertex,index}=l.grid
+        const {vertex,index,upper,lower}=l.grid
           ?restoreBasin(arrays(lake.grid.axis),arrays(lake.grid.y),h(l.n),h(l.uvAxis))
           :{vertex:extract(l.v),index:extract(l.i)};
         return {
           v:local?put(device,vertex,GPUBufferUsage.VERTEX):shared.geometry(vertex,GPUBufferUsage.VERTEX),
           i:local?put(device,index,GPUBufferUsage.INDEX):shared.geometry(index,GPUBufferUsage.INDEX),vertices:vertex.byteLength/20,
-          count:index.byteLength/(l.small?2:4),format:l.small?'uint16':'uint32'
+          upper,lower,count:index.byteLength/(l.small?2:4),format:l.small?'uint16':'uint32'
         };
       })
     }));
-    return {name:o.name,instances,parts,evergreen:/^ML_(Spire|Fir)/.test(o.name),shoreTree:/^(SM_HFS|ST_hfs_pine|ML_WillowSprays|ML_FernCrown|ML_RiparianHerb)/.test(o.name),nearPine:/^ML_(Spire|Fir)[0-2]$/.test(o.name),bins:[[],[],[]]};
+    return {name:o.name,instances,parts,wood:/^(Oak|Crown|Trunk)$/.test(o.name),evergreen:/^ML_(Spire|Fir)/.test(o.name),shoreTree:/^(SM_HFS|ST_hfs_pine|ML_WillowSprays|ML_FernCrown|ML_RiparianHerb)/.test(o.name),nearPine:/^ML_(Spire|Fir)[0-2]$/.test(o.name),bins:[[],[],[]]};
   });
+  const selectStand=buildStand(objects);
+  const nearFirst=objects.slice().sort((a,b)=>Number(!!a.stand)-Number(!!b.stand));
+  const depthFirst=objects.slice().sort((a,b)=>Number(b.evergreen)-Number(a.evergreen));
   const details=parent.waterPlay?.terrain?.area(objects,'lake');
   const rt=(w,h,format=HDR,extra=0)=>device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING|extra});
   const sunFar=shared.shadowMap,nearSide=shared.mobile?1024:2048,sunNear=rt(nearSide,nearSide,Z);
@@ -254,48 +320,72 @@ export async function openLake(canvas,progress=()=>{}) {
     let k=0,tris=0,calls=0,vertices=0;
     const all=state.placements;
     const cut=state===main?details?.frame:state===reflection?details?.mirror:null;
-    pass.setPipeline(sun?shadow:cut?.capturing?sampledGround:ground);pass.setBindGroup(0,state.bg);
+    let current=sun?shadow:cut?.capturing?sampledGround:ground;
+    const variants=current===ground;
+    function use(part,depth=false){
+      if(variants){
+        const next=(depth&&resolved[part.kind])||specialized[part.kind]||ground;
+        if(current!==next){current=next;pass.setPipeline(next);}
+      }
+      pass.setBindGroup(1,part.mat);
+    }
+    const prepass=variants&&canopyDepth[5]&&canopyDepth[28]&&state!==radiance&&mode!==4;
+    const pending=state.pending||=[];
+    let n=0;
+    pass.setPipeline(current);pass.setBindGroup(0,state.bg);
     pass.setVertexBuffer(1,state.instances);
-    for(const model of objects){
+    const cluster=selectStand&&!sun&&mode!==4&&(mirror?e[1]<=0:e[1]>=0);
+    const forest=cluster&&selectStand(cam,planes,state===radiance?90:
+      ch*.5*Math.hypot(cam.vp[1],cam.vp[5],cam.vp[9])*(mirror?params.mirrorScale:1),
+      quality,mirror,cut,shared.mobile,state===radiance);
+    if(mirror)state.forest=forest;
+    for(const model of prepass?depthFirst:cluster?nearFirst:objects){
       if(model.name==='ML_Char')continue;
       const bins=model.bins;
-      for(const bin of bins)bin.length=0;
-      for(const s of model.instances){
-        const {center:c,r}=s;
-        if(mirror&&(e[1]<0?c[1]+r<0:c[1]-r>0))continue;
-        const swell=!mode&&e[1]>0&&c[1]-r<0?Math.min(4,r-c[1]):0;
-        if(mode===4&&c[1]-r>0)continue;
-        if(!mode&&e[1]<0){
-          if(c[1]+r<0)continue;
-          const dx=c[0]-e[0],dz=c[2]-e[2],y=Math.max(0,c[1]);
-          const apparent=Math.sqrt(1.776889*y*y+.776889*(dx*dx+dz*dz));
-          if(!inside(planes,[c[0],apparent,c[2]],r*1.79))continue;
-        }else if(!inside(planes,c,r+swell))continue;
-        if(sun){
-          bins[mode===2&&(r<.48||model.shoreTree||model.nearPine)?1:0].push(s);
-          continue;
+      if(!cluster||!model.stand){
+        for(const bin of bins)bin.length=0;
+        for(const s of model.instances){
+          const {center:c,r}=s;
+          if(mirror&&(e[1]<0?c[1]+r<0:c[1]-r>0))continue;
+          const swell=!mode&&e[1]>0&&c[1]-r<0?Math.min(4,r-c[1]):0;
+          if(mode===4&&c[1]-r>0)continue;
+          if(!mode&&e[1]<0){
+            if(c[1]+r<0)continue;
+            const dx=c[0]-e[0],dz=c[2]-e[2],y=Math.max(0,c[1]);
+            const apparent=Math.sqrt(1.776889*y*y+.776889*(dx*dx+dz*dz));
+            if(!inside(planes,[c[0],apparent,c[2]],r*1.79))continue;
+          }else if(!inside(planes,c,r+swell))continue;
+          if(sun){
+            bins[mode===2&&(r<.48||model.shoreTree||model.nearPine)?1:0].push(s);
+            continue;
+          }
+          const dx=c[0]-e[0],dy=c[1]-e[1],dz=c[2]-e[2];
+          const d=Math.sqrt(dx*dx+dy*dy+dz*dz);
+          const size=quality*r/(d+.001)*(mirror?.84:1.);
+          if(size<(mirror?.007:.0038))continue;
+          const selected=cut?.active.get(s);
+          if(selected){
+            use(model.parts[0]);
+            pass.setVertexBuffer(0,selected.v);pass.setIndexBuffer(cut.dest,'uint32');
+            pass.drawIndexed(selected.count,1,selected.start,0,k);
+            if(cut.capturing)cut.ids[k]=s;
+            all.set(s.m,12*k++);
+            tris+=selected.count/3;vertices+=selected.v.size/20;calls++;
+            continue;
+          }
+          let lod=0;
+          if(model.nearPine)lod=size<.096?2:size<.451?1:0;
+          else if(model.evergreen)lod=model.name.endsWith('Crown')?(d>118||(mirror&&d>78)?1:0):(size<.069?2:size<.144?1:0);
+          else if(model.shoreTree){
+            const remote=d>20||mirror&&d>15;
+            lod=size<(remote?.087:.054)?2:size<(remote?.234:.167)?1:0;
+          }else{
+            const unseen=cut?.epoch>=2&&!cut.history.has(s)&&d>7;
+            const limit=model.wood&&d>20?.216:unseen?.147:shared.mobile?.095:.068;
+            if(size<limit)lod=1;
+          }
+          bins[lod].push(s);
         }
-        const dx=c[0]-e[0],dy=c[1]-e[1],dz=c[2]-e[2];
-        const d=Math.sqrt(dx*dx+dy*dy+dz*dz);
-        const size=quality*r/(d+.001)*(mirror?.84:1.);
-        if(size<(mirror?.007:.0038))continue;
-        const selected=cut?.active.get(s);
-        if(selected){
-          pass.setBindGroup(1,model.parts[0].mat);
-          pass.setVertexBuffer(0,selected.v);
-          pass.setIndexBuffer(cut.dest,'uint32');
-          pass.drawIndexed(selected.count,1,selected.start,0,k);
-          if(cut.capturing)cut.ids[k]=s;
-          all.set(s.m,12*k++);
-          tris+=selected.count/3;vertices+=selected.v.size/20;calls++;
-          continue;
-        }
-        let lod=0;
-        if(model.nearPine)lod=size<.096?2:size<.451?1:0;
-        else if(model.evergreen)lod=model.name.endsWith('Crown')?(d>118||(mirror&&d>78)?1:0):(size<.069?2:size<.144?1:0);
-        else if(model.shoreTree)lod=size<.054?2:size<.167?1:0;
-        else if(size<.068)lod=1;
-        bins[lod].push(s);
       }
       for(let lod=0;lod<3;lod++){
         const group=bins[lod];
@@ -304,15 +394,33 @@ export async function openLake(canvas,progress=()=>{}) {
         for(const s of group){if(cut?.capturing)cut.ids[k]=s;all.set(s.m,12*k++);}
         for(const part of model.parts){
           const mesh=part.levels[Math.min(lod,part.levels.length-1)];
-          pass.setBindGroup(1,part.mat);
+          let first=0,count=mesh.count;
+          if(mesh.upper!==undefined&&!sun){
+            if(mode===4||mirror&&e[1]>0){first=mesh.lower;count-=first;}
+            else if(mirror||e[1]<0)count=mesh.upper;
+          }
+          const coverage=prepass&&canopyDepth[part.kind];
+          if(coverage){
+            if(current!==coverage){current=coverage;pass.setPipeline(current);}
+            pass.setBindGroup(1,part.mat);
+            const entry=pending[n]||(pending[n]={});n++;
+            entry.part=part;entry.mesh=mesh;entry.instances=group.length;entry.base=base;
+          }else use(part);
           pass.setVertexBuffer(0,mesh.v);pass.setIndexBuffer(mesh.i,mesh.format);
-          pass.drawIndexed(mesh.count,group.length,0,0,base);
-          tris+=mesh.count*group.length/3;vertices+=mesh.vertices*group.length;calls++;
+          pass.drawIndexed(count,group.length,first,0,base);
+          tris+=count*group.length/3;vertices+=mesh.vertices*group.length;calls++;
         }
       }
     }
+    // Shade only visible canopy fragments after opaque foreground geometry.
+    for(let p=0;p<n;p++){
+      const {part,mesh,instances,base}=pending[p];
+      use(part,true);
+      pass.setVertexBuffer(0,mesh.v);pass.setIndexBuffer(mesh.i,mesh.format);
+      pass.drawIndexed(mesh.count,instances,0,0,base);calls++;
+    }
     if(k>0)device.queue.writeBuffer(state.instances,0,all,0,k*12);
-    if(!mode)stats={tris,vertices,count:k,frame:frameId,calls,total:maxCount,meshes:objects.length};
+    if(!mode)stats={tris,vertices,count:k,frame:frameId,calls,total:maxCount,meshes:objects.length,forest,reflectForest:reflection.forest};
     if(mode===4){stats.tris+=tris;stats.vertices+=vertices;stats.count+=k;stats.calls+=calls}
   }
   function resize(w,h) {

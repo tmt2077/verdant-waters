@@ -137,7 +137,13 @@ export function surveyGeometry({device,mobile}){
    const total=models.reduce((sum,m)=>sum+m.instances.length,0);
    visibility(frame,total);visibility(mirror,total);
    let previous=null;
-   const same=(m,old)=>m.every((v,k)=>v===old[k]);
+   function within(basis,old,travel,turn){
+      if(basis[5]!==old[5]||basis[6]!==old[6]||basis[7]!==old[7]||
+         (basis[1]<0)!==(old[1]<0))return false;
+      const dx=basis[0]-old[0],dy=basis[1]-old[1],dz=basis[2]-old[2];
+      return dx*dx+dy*dy+dz*dz<=travel*travel&&
+         Math.abs(basis[3]-old[3])+Math.abs(basis[4]-old[4])<=turn;
+   }
    function prepare(enc,cam,reflection,h,fov,params,planes,other,yaw,pitch,width){
       serial++;
       const state={frame:serial,near:0,coarse:0,fine:0,draws:0,clusters:0,triangles:0,clipped:0,overflow:0,attempts:0};
@@ -146,24 +152,34 @@ export function surveyGeometry({device,mobile}){
       // translation does not change the camera or the meshlet cut.
       const basis=[...cam.eye,yaw,pitch,width,h,fov];
       frame.basis=mirror.basis=basis;
-      frame.guard=1.5/focal;mirror.guard=1.86/focal;
+      // Reuse the static index stream only within this small camera envelope.
+      // Actual transforms, shading, reflections and water still update each
+      // frame. Expand the frustum and the refinement threshold by the same
+      // motion bound, so movement cannot expose a previously culled edge.
+      const travel=mobile?.036:.026;
+      const turn=Math.min(.012,11/focal);
+      frame.guard=1.5/focal+turn;mirror.guard=1.86/focal+turn;
+      frame.travel=mirror.travel=travel;
       const scale=params.detail||1;
       const reallyLow=params.quality===1;
       const wanted=mobile||reallyLow?1:2;
-      const primary=selectModels(cam,planes,focal,scale,candidates,wanted,true,frame);
-      const reflected=selectModels(reflection,other,focal*.677,scale,candidates,wanted,false,mirror);
-      for(let i=tasks;i<maxLoad;i++)requestNext();
       const target=mobile?2.37:reallyLow?2.76:params.quality===3?.845:1.31;
       // Both index buffers remain valid until the camera, visibility
       // census, page set or requested geometric tolerance changes.
-      if(previous&&generation===previous.g&&previous.active===control.enabled&&
+      if(previous&&previous.serial===serial-1&&generation===previous.g&&previous.active===control.enabled&&
          previous.v===frame.epoch&&previous.r===mirror.epoch&&
          previous.s===scale&&previous.f===focal&&previous.q===target&&
-         same(basis,previous.basis)){
+         within(basis,previous.basis,travel,turn)){
+         previous.serial=serial;
+         for(const page of pool.values())if(page.seen===serial-1)page.seen=serial;
+         for(let i=tasks;i<maxLoad;i++)requestNext();
          reports[name].frame=serial;reports[name].reused++;
          return;
       }
-      previous={g:generation,v:frame.epoch,r:mirror.epoch,active:control.enabled,
+      const primary=selectModels(cam,planes,focal,scale,candidates,wanted,true,frame);
+      const reflected=selectModels(reflection,other,focal*.677,scale,candidates,wanted,false,mirror);
+      for(let i=tasks;i<maxLoad;i++)requestNext();
+      previous={g:generation,v:frame.epoch,r:mirror.epoch,active:control.enabled,serial,
          s:scale,f:focal,q:target,basis};
       state.reused=0;
       cutFrame(frame,primary,cam,planes,enc,focal/target,state);
@@ -199,9 +215,10 @@ export function surveyGeometry({device,mobile}){
       if(locked||!control.enabled)return null;
       const moving=!previous||pass.basis.some((v,i)=>Math.abs(v-previous[i])>(i<3?.021:.0022));
       if(serial<next&&!moving)return null;
-      if(serial<pass.last+4)return null;
+      const fast=previous&&pass.basis.some((v,i)=>Math.abs(v-previous[i])>(i<3?.18:i<5?.056:0));
+      if(serial<pass.last+(fast?4:mobile?10:8))return null;
       previous=pass.basis;
-      next=serial+(moving?5:26);pass.last=serial;
+      next=serial+(moving?(mobile?10:8):26);pass.last=serial;
       const w=color.width,h=color.height;
       if(!image||w!==image.width||h!==image.height){
           image?.destroy();
@@ -268,6 +285,8 @@ export function surveyGeometry({device,mobile}){
     if(!control.enabled)return list;
     for(const obj of candidates){
         const {page,item}=obj;
+        const pixels=pass.history.get(item)||0;
+        if(pixels<(primary?(mobile?1050:451):1250))continue;
         const {center:c,r}=item;
         if(!primary&&(e[1]<0?c[1]+r<0:c[1]-r>0))continue;
         if(!inView(planes,c[0],c[1],c[2],r))continue;
@@ -275,8 +294,6 @@ export function surveyGeometry({device,mobile}){
         const d=Math.sqrt(dx*dx+dy*dy+dz*dz);
         const size=focal*scale*r/Math.max(.05,d);
         if(size<(primary?(mobile?81:42):65))continue;
-        const pixels=pass.history.get(item)||0;
-        if(pixels<(primary?(mobile?1050:451):1250))continue;
         if(page.seen!==serial){page.seen=serial;page.demand=0;page.score=0}
         const score=Math.min(size,Math.sqrt(pixels)*1.53)*(primary?1:.54);
         page.demand=Math.max(page.demand,Math.min(wanted,score>375?2:score>147?1:0));
@@ -285,6 +302,32 @@ export function surveyGeometry({device,mobile}){
     }
 
     return list;
+ }
+ // Fold a frustum plane through the instance transform once. Planes
+ // enclosing the whole page can be dropped for every meshlet of this draw.
+ function clipPlanes(page,m,planes,guard,out){
+    if(page.boundsLevel!==page.level){
+       const cf=page.cf;
+       let x0=Infinity,y0=Infinity,z0=Infinity,x1=-Infinity,y1=-Infinity,z1=-Infinity;
+       for(let i=0;i<cf.length;i+=8){
+          const x=cf[i],y=cf[i+1],z=cf[i+2];
+          x0=Math.min(x,x0);y0=Math.min(y,y0);z0=Math.min(z,z0);
+          x1=Math.max(x,x1);y1=Math.max(y,y1);z1=Math.max(z,z1);
+       }
+       page.bounds=[.5*(x0+x1),.5*(y0+y1),.5*(z0+z1),.5*(x1-x0),.5*(y1-y0),.5*(z1-z0)];
+       page.boundsLevel=page.level;
+    }
+    const b=page.bounds;
+    let n=0;
+    for(let j=0;j<6;j++){
+       const p=planes[j],a=p[0],q=p[1],c=p[2];
+       const x=a*m[0]+q*m[1]+c*m[2],y=a*m[3]+q*m[4]+c*m[5],z=a*m[6]+q*m[7]+c*m[8];
+       const d=a*m[9]+q*m[10]+c*m[11]+p[3]+guard;
+       const h=Math.abs(x)*b[3]+Math.abs(y)*b[4]+Math.abs(z)*b[5];
+       if(x*b[0]+y*b[1]+z*b[2]+d>=h)continue;
+       out[n++]=x;out[n++]=y;out[n++]=z;out[n++]=d;
+    }
+    return n;
  }
  function append(obj,eye,planes,proj,pass,stats){
     const {page,item,maxScale:s}=obj;
@@ -295,22 +338,27 @@ export function surveyGeometry({device,mobile}){
     for(let j=0,k=0;j<select.length;j++,k+=8){
        const x=gf[k],y=gf[k+1],z=gf[k+2];
        const dx=ox+x*m[0]+y*m[3]+z*m[6],dy=oy+x*m[1]+y*m[4]+z*m[7],dz=oz+x*m[2]+y*m[5]+z*m[8];
-       const threshold=s*(gf[k+3]+gf[k+4]*proj);
+       const threshold=s*(gf[k+3]+gf[k+4]*proj)+pass.travel;
        select[j]=+(dx*dx+dy*dy+dz*dz<threshold*threshold);
     }
     const ops=pass.spans;
-    const guard=.017+pass.guard*(Math.sqrt(ox*ox+oy*oy+oz*oz)+item.r);
+    const guard=.017+pass.travel+pass.guard*(Math.sqrt(ox*ox+oy*oy+oz*oz)+item.r);
     const ceiling=Math.min(pass.limit,pass.count+3*pass.allowance);
+    const clip=pass.clip||=new Float64Array(24);
+    const count=clipPlanes(page,m,planes,guard,clip);
     let start=pass.count,written=pass.used,skipped=0;
     for(let j=0,k=0;j<select.length;j++,k+=8){
        if(!select[j])continue;
        const end=8*(g[k+5]+g[k+6]);
-       for(let i=8*g[k+5];i<end;i+=8){
+       clusters:for(let i=8*g[k+5];i<end;i+=8){
           const finer=c[i+6];
           if(finer<select.length&&select[finer])continue;
-          const x=cf[i],y=cf[i+1],z=cf[i+2];
-          const cx=m[9]+x*m[0]+y*m[3]+z*m[6],cy=m[10]+x*m[1]+y*m[4]+z*m[7],cz=m[11]+x*m[2]+y*m[5]+z*m[8];
-          if(!inView(planes,cx,cy,cz,s*cf[i+3]+guard)){skipped++;continue}
+          if(count){
+             const x=cf[i],y=cf[i+1],z=cf[i+2],r=-s*cf[i+3];
+             for(let j=0;j<count;j+=4){
+                if(x*clip[j]+y*clip[j+1]+z*clip[j+2]+clip[j+3]<r){skipped++;continue clusters;}
+             }
+          }
           const n=c[i+5];
           if(start+n>ceiling||written*4>=ops.length)return false;
           const h=written++*4;

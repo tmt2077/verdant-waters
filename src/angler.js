@@ -1,3 +1,4 @@
+import {koiMouth} from './koi-rig.js';
 import {spraySystem} from './splatter.js';
 // Metres and seconds. Both waterways use the same small craft and tackle.
 // The body, float, lure and fish have world positions in the scene.
@@ -19,7 +20,8 @@ export const strains=['红白','大正三色','黄金','昭和三色','丹顶','
 
 export function createOuting(lake,clear,emit=()=>{}){
   const keystate=new Set(),stick=[0,0],impacts=[];
-  const spray=spraySystem((x,z,power)=>splash(x,z,power));
+  const spray=spraySystem((x,z,power)=>splash(x,z,power),undefined,
+    (strength,position)=>emit('exhale',strength,position),clear);
   const launch=lake?[-.76,0,6.39,-.365]:[1.29,0,6.71,-.115];
   let seed=lake?97531:2468;
   const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};
@@ -31,7 +33,7 @@ export function createOuting(lake,clear,emit=()=>{}){
   let craft=null,offset=0,tilt=0,zoom=1,hold=0,orbit=0,viewDistance=3.72;
   let aim=[...launch],castingAngle=0,reach=4.1,lookPitch=0,location=null;
   let phase='idle',age=0,fish=null,bait=null,surface=null,range=0,heading=0;
-  let progress=0,strain=0,reeling=false,surge=0,loss=0,bite=0,slip=0,wobble=0;
+  let progress=0,strain=0,reeling=false,surge=0,loss=0,bite=0,slip=0,strike=null;
   let tip=null,origin=null,lastDisturbance=0,waterAt=0,catchData=null,blocked=false;
   const school=[];
   const change=next=>{phase=next;age=0;emit('phase',phase)};
@@ -176,6 +178,7 @@ export function createOuting(lake,clear,emit=()=>{}){
     const drag=immersed*(dx*f[0]+dz*f[2]);
     if(old&&old.tip[1]>level&&tip[1]<=level&&power>.17){
       splash(tip[0],tip[2],.112*power);
+      if(aboard&&!angling)disturb(tip[0],tip[2],min(1.14,.233+.74*power+.113*impact),'oar',dx,dz);
       emit('paddle',power,tip);
     }
     spray.oar(side,tip,vel,power);
@@ -280,11 +283,148 @@ export function createOuting(lake,clear,emit=()=>{}){
     f.motion=damp(f.motion,limit(speed*1.15),dt*6.3);
     f.phase=(f.phase+dt*(2.49+f.motion*9.5+.42*cos(clock+f.id)))%tau;
   }
-  function shoal(dt){
+  // A water-entry event and a moving body exchange impulses with the
+  // nearest school only. Delays include perception, orientation and the
+  // fish's own reaction time. A stroke cannot reset a C-start every frame.
+  const shockLog={tap:0,stone:0,oar:0,hull:0,swim:0,reacted:0};
+  let hullAt=0;
+  function touchWater(origin,dir,power=.84){
+    if(origin[1]<-.038)return spray.exhale(dir);
+    if(origin[1]<.011||dir[1]>-.009)return false;
+    const t=-origin[1]/dir[1];
+    if(t<.026||t>45.)return false;
+    const hit=along(origin.slice(0,3),dir,t);
+    if(!clear(hit[0],-.072,hit[2],.054))return false;
+    for(let k=.29;k<t-.18;k+=.192){
+      if(!clear(origin[0]+dir[0]*k,origin[1]+dir[1]*k,origin[2]+dir[2]*k,.037))return false;
+    }
+    splash(hit[0],hit[2],power);
+    spray.burst(hit[0],hit[2],.223,6,'stone',[0,-.51,0]);
+    disturb(hit[0],hit[2],power,'tap');
+    emit('stone',.611*power,hit);
+    return true;
+  }
+  function disturb(x,z,power=1,kind='tap',vx=0,vz=0){
+    if(!Number.isFinite(x+z+power+vx+vz)||power<=0)return 0;
+    const skip=kind==='stone',blade=kind==='oar',hull=kind==='hull',swimmer=kind==='swim';
+    const strength=limit(power,.04,1.47);
+    const radius=(skip?4.59:blade?3.31:hull?3.68:swimmer?2.04:3.02)*sqrt(strength);
+    const impulse=(skip?1.13:blade?.937:hull?.881:swimmer?.56:.853)*sqrt(strength);
+    if(Object.hasOwn(shockLog,kind))shockLog[kind]++;
+    let count=0;
+    const velocity=hypot(vx,vz)||1;
     for(const f of school){
-      if(f===fish)continue;
+      if(f===fish||f.escape>0)continue;
+      const [cx,cy,cz]=f.p;
+      const dx=cx-x,dz=cz-z;
+      const range=hypot(dx,cy*1.317,dz);
+      if(range>radius)continue;
+      const path=max(.001,hypot(dx,dz));
+      const approach=limit((dx*vx+dz*vz)/(path*velocity),-1,1);
+      const bias=sin(f.id*1.781+clock*.39);
+      // A ledge between the entry and the fish attenuates a nearby impact.
+      const hidden=path>.6&&!clear(x+.527*dx,cy*.72,z+.527*dz,.04);
+      const amplitude=limit((1.-.864*range/radius)*impulse*(1.+.11*bias+.14*approach)*(hidden?.429:1.));
+      if(amplitude<.115||clock-f.startled<.54+.47*(1.-amplitude))continue;
+      if(f.fright&&f.fright.strength>.8*amplitude)continue;
+      const onset=clock+.019+.045*range+.029*(.5+.5*cos(7.81*f.id+.771*clock));
+      const away=path<.043?f.angle+1.51*(bias>=0?1:-1):atan2(dx,-dz);
+      f.fright={onset:min(onset,f.fright?.onset??Infinity),away:away+.387*bias,strength:amplitude,kind};
+      count++;
+    }
+    return count;
+  }
+  function startle(f){
+    const hit=f.fright;
+    if(!hit||clock<hit.onset)return;
+    f.fright=null;
+    if(f.escape>0||f===fish)return;
+    const a=hit.strength;
+    const x=f.p[0],z=f.p[2],h=f.p[1];
+    const len=f.len;
+    const side=sin(f.id*2.46+clock*.217)>0?1:-1;
+    const range=(.534+1.063*a)*(.839+len*.352);
+    let yaw=hit.away,dive=h,best=-Infinity;
+    const lower=max(-2.49,h-(.153+.625*a)*(.923+.269*cos(f.id)));
+    // Try a fan of headings. Keep the head as well as the body clear of
+    // banks and the nearest hull. Deeper routes are preferred near a boat.
+    for(let i=0;i<13;i++){
+      const trial=hit.away+side*(i%2?1:-1)*Math.ceil(i*.5)*.489;
+      const deep=clear(x,lower,z,.131)&&possible(f,trial,lower,range*.72);
+      const y=deep?lower:h;
+      if(!possible(f,trial,mix(h,y,.22),len*.44)||!possible(f,trial,mix(h,y,.5),range*.58))continue;
+      const ahead=possible(f,trial,y,range);
+      const score=cos(trial-hit.away)+.42*cos(trial-f.angle)+(ahead?.473:0)+(deep?.212:0);
+      if(score>best){yaw=trial;dive=y;best=score;}
+      if(best>1.873)break;
+    }
+    if(best<=-100)yaw=f.angle+side*1.79;
+    const turn=wrap(yaw-f.angle);
+    f.startled=hit.onset;
+    f.evade={yaw,swerve:abs(turn)<.11?side:Math.sign(turn),depth:dive,arc:.148+.23*a,level:a,
+      burst:min(3.36,len*(2.31+3.81*a)),duration:.94+.653*a+.114*sin(f.id),kind:hit.kind};
+    f.next=0;f.rest=0;f.toward=yaw;f.cooldown=max(f.cooldown,.4+.361*a);
+    shockLog.reacted++;
+  }
+  function evade(f,dt){
+    const event=f.evade;
+    if(!event)return false;
+    const t=clock-f.startled;
+    if(t>event.duration){
+      f.evade=null;f.next=0;f.target=f.pace;return false;
+    }
+    const {level:a,burst,swerve:sign}=event;
+    const coil=.051+.022*f.len;
+    const turnIn=smooth((t-coil)/.147);
+    const power=smooth((t-coil*.609)/.134);
+    const glide=exp(-max(0.,t-.183-.162*a)*(3.21-.736*a));
+    const pace=mix(.149,burst,glide);
+    const s=sign*event.arc;
+    const aim=event.yaw+s*(sin((t-.085)*9.94)*exp(-1.87*t)-.177);
+    const heading=f.angle+mix(-s*.71,wrap(aim-f.angle),smooth(t/coil));
+    const pitch=limit((event.depth-f.p[1])*1.75,-.718,.26)*glide;
+    f.pace=damp(f.pace,mix(.097,pace,power),dt*(t<.24?23.63:7.41));
+    face(f,heading,pitch,limit(.29+.812*glide)*power+.81*(1.-turnIn),dt,3.47+glide*(8.14+3.71*a));
+    f.phase=(f.phase+dt*glide*(6.+3.4*a))%tau;
+    const d=dt*f.pace;
+    const y=min(-.079,f.p[1]+Math.sin(pitch)*d);
+    const horizontal=d*cos(pitch);
+    if(possible(f,f.angle,y,horizontal)&&possible(f,f.angle,y,.378*f.len)){
+      f.p[0]+=horizontal*sin(f.angle);f.p[1]=y;f.p[2]-=horizontal*cos(f.angle);
+    }else{
+      f.pace*=.714;
+      if(clear(f.p[0],y,f.p[2],.12))f.p[1]=y;
+      event.yaw=f.angle+sign*1.473;
+    }
+    if(!event.kick&&t>.108){
+      event.kick=true;
+      if(f.p[1]>-.34){
+        const tail=ahead(f.p,f.angle,-f.len*.344);
+        splash(tail[0],tail[2],a*.227*smooth((f.p[1]+.34)/.27));
+        if(f.p[1]>-.114&&a>.5)spray.burst(tail[0],tail[2],.175*a,4,'fish');
+      }
+    }
+    return true;
+  }
+  function resetFright(){
+    hullAt=0;
+    for(const f of school){
+      f.fright=null;f.evade=null;f.startled=-Infinity;f.next=0;
+    }
+    for(const name of Object.keys(shockLog))shockLog[name]=0;
+  }
+  function shoal(dt){
+    if(craft&&aboard&&!angling&&abs(craft.speed)>.245&&clock>=hullAt){
+      const c=craft,sign=Math.sign(c.speed),bow=ahead(c.p,c.yaw,sign*1.11);
+      disturb(bow[0],bow[2],min(1.27,.292+.531*abs(c.speed)),'hull',sin(c.yaw)*c.speed,-cos(c.yaw)*c.speed);
+      hullAt=clock+.346+.11/(1.+abs(c.speed));
+    }
+    for(const f of school){
+      if(f===fish){f.fright=f.evade=null;continue;}
       const {p,home,id}=f;
       f.cooldown-=dt;f.escape-=dt;f.next-=dt;
+      if(f.fright)startle(f);
+      if(f.evade&&evade(f,dt))continue;
       if(f.next<=0){
         const x=p[0],z=p[2],d=dist(p,home);
         const danger=craft&&dist(p,craft.p)<1.81&&abs(craft.speed)>.42&&p[1]>-.6;
@@ -363,8 +503,8 @@ export function createOuting(lake,clear,emit=()=>{}){
       school.push(best);
     }
     fish=best;
-    bite=2.17+random()*1.56+dist(bait,best.p)*.564;
     origin=best.p.slice();
+    setStrike(best);
   }
 
   function freeFish(release){
@@ -387,14 +527,14 @@ export function createOuting(lake,clear,emit=()=>{}){
     if(d<2.37){blocked=true;return}
     reeling=false;heading=castingAngle;range=d;
     bait=ahead(location,heading,d);bait[1]=0;
-    tip=null;origin=null;slip=0;catchData=null;
+    tip=null;origin=null;slip=0;catchData=null;strike=null;
     change('cast');emit('cast');
   }
   function finishFish(){
     const length=Math.round(fish.len*100);
     const mass=(.0146+.0016*cos(fish.id))*length**3/1000;
     catchData={breed:fish.breed,name:strains[fish.breed],cm:length,kg:+mass.toFixed(2)};
-    change('net');emit('land',catchData);
+    strike=null;change('net');emit('land',catchData);
   }
   function cycle(){
     if(!angling)return;
@@ -402,8 +542,8 @@ export function createOuting(lake,clear,emit=()=>{}){
     if(phase==='wait'){miss('early');return}
     if(phase==='bite'){
       reeling=true;strain=.22;progress=0;loss=0;
-      wobble=random()*tau;waterAt=0;surge=0;
-      change('fight');emit('hook',.63,bait);
+      waterAt=clock+.149;surge=0;hook();
+      change('fight');emit('hook',.63,strike.hook);
       splash(bait[0],bait[2],.59,17);return;
     }
     if(phase==='fight'){reeling=true;return}
@@ -411,58 +551,353 @@ export function createOuting(lake,clear,emit=()=>{}){
     if(phase==='lost'){change('aim');cast()}
   }
   function miss(reason){
-    slip=reason;
+    slip=reason;reject(reason);
     if(bait)splash(bait[0],bait[2],.33,9);
     freeFish(false);change('lost');
   }
-  function easeIn(dt){
-    const f=fish;
-    const dir=atan2(bait[0]-origin[0],origin[2]-bait[2]);
-    const ease=smooth(age/bite);
-    const q=ahead(bait,dir,-f.len*.358);
-    const side=sin(ease*PI)*.226;
-    const dest=ahead(q,dir+PI*.5,side);
-    dest[1]=-.118;
-    const p=blend(origin,dest,ease);
-    const effort=limit(.21+sin(ease*PI)*.73);
-    face(f,dir-.631*cos(PI*ease),.021+ease*.198,effort,dt,3.91);
-    f.p=p;
-    const tap=limit((age-bite+.912)*2.33);
-    const pull=sin(tap*PI);
-    surface=[bait[0],floatRise+.009*sin(7.9*clock)-pull*.035,bait[2]];
-    if(age>=bite){
-      change('bite');emit('bite',.41,bait);
-      splash(bait[0],bait[2],.28,4);lastDisturbance=clock;
+  // A hair rig is suspended under the float. The bite clock belongs to the
+  // selected fish and never depends on the number of spray particles drawn.
+  function setStrike(f){
+    const yaw=atan2(bait[0]-f.p[0],f.p[2]-bait[2]);
+    const distance=dist(f.p,bait);
+    const side=sin(3.671*f.id+clock)<0?-1:1;
+    let n=(f.id*1e7+clock*60071)>>>0;
+    const roll=()=>{n=(Math.imul(1664525,n)+1013904223)>>>0;return n/4294967296};
+    const swim=limit(.86+.748*distance+.157*abs(wrap(yaw-f.angle))+.37*roll(),1.37,4.68);
+    const taps=roll()<.413?2:1;
+    const sample=.641+.139*roll();
+    const leader=.131+.068*roll()+.031*f.len;
+    const line=[bait[0],-.091,bait[2]];
+    const tangent=yaw+side*(.189+.167*roll());
+    const ctrl=ahead(f.p,f.angle,min(distance*.23,.461));
+    const fin=ahead(bait,tangent,-(.413*f.len+.075));
+    fin[1]=-.197;
+    const entry=ahead(fin,tangent,-min(.673,.255*distance));
+    entry[1]-=.082;
+    if(!clear(...ctrl,.121))ctrl.splice(0,3,...origin);
+    if(!clear(...entry,.121))entry.splice(0,3,...blend(origin,fin,.69));
+    bite=swim+.312+taps*sample;
+    strike={roll,side,yaw,tangent,swim,taps,sample,leader,ctrl,entry,
+      mark:bait.slice(),hook:line,lip:null,testing:0,holdAngle:0,spit:false,airAt:0,
+      bob:surface.slice(),bobV:[0,0,0],pitch:0,bank:0,face:axes(heading),tug:0,
+      jaw:{open:0,extend:0,flush:0,brake:0,hold:0,kick:0,turn:0,twist:0,shake:0,reverse:0}};
+  }
+  function pose(f,mode,elapsed){
+    const effort=mode==='net'?.13:f.motion;
+    const s={phase:f.phase,effort,seed:f.id,turn:-f.bank*12.94,pitch:f.pitch,mode,time:clock,age:elapsed};
+    if(f===fish&&strike&&mode!=='net'){
+      s.strike=strike.jaw;
+      s.mode=phase==='fight'?'hooked':'swim';
+    }else if(f.spitAt!==undefined&&clock-f.spitAt<.387){
+      const t=clock-f.spitAt;
+      s.strike={open:.683*bell(t,.053,.068),extend:.71*bell(t,.068,.086),
+        flush:.747*bell(t,.157,.091),turn:0,kick:0};
+    }
+    return s;
+  }
+  function jawOffset(f){
+    const q=koiMouth(pose(f,phase==='fight'?'hooked':'swim',age));
+    const m=axes(f.angle,f.pitch,f.bank);
+    return m[0].map((_,i)=>f.len*(m[0][i]*q[0]+m[1][i]*q[1]+m[2][i]*q[2]));
+  }
+  const bell=(t,p,w)=>exp(-(((t-p)/w)**2));
+  function gulp(f,power){
+    const q=strike?.lip;
+    if(!q||clock<strike.airAt||q[1]>-.006||q[1]<-.167)return;
+    strike.airAt=clock+1.96;
+    spray.gulp?.(q.slice(),axes(f.angle,f.pitch,f.bank)[2],limit(power,.15,1));
+  }
+  // The bottom eye of the float and the moving lip are separated by a
+  // flexible leader. Buoyancy, line drag and the pulse of the fish compete.
+  function towFloat(dt,dip,lean){
+    const b=strike,p=b.bob,v=b.bobV,h=b.hook;
+    const n=Math.max(1,Math.ceil(dt*120)),step=dt/n;
+    const level=floatRise+.0047*sin(4.87*clock+b.yaw)-dip;
+    const turn=phase==='fight'?atan2(h[0]-location[0],location[2]-h[2]):heading;
+    for(let j=0;j<n;j++){
+      b.pitch=damp(b.pitch,lean,step*15.5);
+      b.bank=damp(b.bank,limit((v[2]*sin(turn)+v[0]*cos(turn))*.133,-.23,.23),step*12);
+      b.face=axes(turn,b.pitch,b.bank);
+      const up=b.face[1];
+      const target=[h[0]+up[0]*(b.leader-.014),min(level,h[1]+up[1]*b.leader),h[2]+up[2]*(b.leader-.014)];
+      for(let i=0;i<3;i++){
+        const rate=i===1?24.:16.8;
+        v[i]+=(rate*rate*(target[i]-p[i])-1.28*rate*v[i])*step;
+        p[i]+=v[i]*step;
+      }
+      const diff=p.map((x,i)=>x-.076*up[i]-h[i]),l=hypot(...diff),rope=b.leader-.076;
+      if(l>rope){
+        let velocity=0;
+        for(let i=0;i<3;i++)velocity+=v[i]*diff[i]/l;
+        for(let i=0;i<3;i++){
+          p[i]-=diff[i]*(1-rope/l);
+          v[i]-=.743*max(0,velocity)*diff[i]/l;
+        }
+      }
+    }
+    surface=p;
+  }
+  // The cast already established a clear corridor at y = -.236 m. Clip
+  // excursions against the bottom and banks, then limit the travel of the
+  // body itself. Directly snapping to the corridor teleports the lip as soon
+  // as a branch or a shallow shelf interrupts the sweep of a turning fish.
+  function guideFish(want,dt,speed){
+    if(!dt)return;
+    const prev=fish.p;
+    const open=p=>clear(...p,.117)&&(!aboard||p[1]<-.413||dist(p,location)>1.317);
+    const reach=(want[0]-location[0])*sin(heading)-(want[2]-location[2])*cos(heading);
+    const spine=ahead(location,heading,limit(reach,aboard?1.39:.63,range));
+    spine[1]=-.236;
+    const run=q=>{
+      const rate=hypot(q[0]-prev[0],q[1]-prev[1],q[2]-prev[2]);
+      return rate>dt*speed?blend(prev,q,dt*speed/rate):q;
+    };
+    const clip=(lo,hi)=>{
+      for(let j=0;j<6;j++){
+        const mid=blend(lo,hi,.5);
+        if(open(mid))lo=mid;else hi=mid;
+      }
+      return lo;
+    };
+    let target=want;
+    if(!open(want)){
+      const shelf=[want[0],-.236,want[2]];
+      const centre=[spine[0],want[1],spine[2]];
+      const safe=open(shelf)?shelf:open(centre)?centre:open(spine)?spine:prev;
+      target=clip(safe,want);
+    }
+    const step=run(target);
+    if(open(step)){fish.p=step;return}
+    // Slide along the obstruction. Prefer progress along the line before
+    // conceding depth. Every accepted position is within the same step.
+    const dx=step[0]-prev[0],dz=step[2]-prev[2];
+    const slide=ahead(prev,heading,dx*sin(heading)-dz*cos(heading));
+    for(const q of [slide,[step[0],prev[1],step[2]],run(spine)]){
+      if(open(q)){fish.p=q;return}
+    }
+    fish.p=clip(prev,step);
+  }
+  function approach(dt){
+    const b=strike,f=fish,m=b.jaw;
+    const u=smooth(age/b.swim),eta=age-bite;
+    // One or two short test aspirations followed by an actual take.
+    // Extension starts before gape, the opercular stroke lags the gape,
+    // and a rejected particle briefly moves away from the mouth.
+    const trials=limit(Math.round(-eta/b.sample),1,b.taps);
+    const test=eta+trials*b.sample;
+    const inspect=bell(test,-.179,.097),peck=bell(test,-.004,.091);
+    const spit=bell(test,.164,.069);
+    const take=bell(eta,-.028,.086),suck=bell(eta,-.078,.117);
+    const drawIn=smooth((eta+.116)/.112);
+    const taste=smooth((test+.083)/.113)*(1-smooth((test-.059)/.123));
+    const lock=limit(drawIn+.947*taste);
+    m.extend=limit(.363*inspect+.725*peck+.438*spit+.73*suck+.41*take);
+    m.open=limit(.576*peck+.474*spit+.984*take);
+    m.flush=limit(.739*bell(test,.091,.098)+.623*bell(eta,.062,.091));
+    m.brake=.805*smooth((u-.58)/.42)*(1-.54*drawIn);
+    m.hold=.341*drawIn;
+    const pitch=.121+.082*u-.136*peck-.081*take+.052*spit;
+    const mark=b.mark,free=[mark[0]+.006*sin(clock*2.31),
+      floatRise-mix(.091,b.leader,smooth(age/.31))+.0041*sin(clock*4.41),mark[2]+.0061*cos(clock*1.72)];
+    const lunge=.044*peck+.058*take-.016*spit;
+    const forward=b.tangent+b.side*(.089*inspect-.061*peck+.05*spit);
+    const stop=ahead(free,forward,-(.409*f.len+.071-lunge));
+    stop[1]=free[1]+f.len*(.022-.403*sin(pitch))-.019+.015*drawIn;
+    const p=origin.map((x,i)=>(1-u)**3*x+3*(1-u)**2*u*b.ctrl[i]+3*(1-u)*u*u*b.entry[i]+u**3*stop[i]);
+    const da=atan2(p[0]-f.p[0],f.p[2]-p[2]);
+    const turn=mix(b.yaw,b.tangent,u)+wrap(da-b.yaw)*smooth(u*14)*(1-smooth((u-.41)/.45));
+    const effort=.074+.657*sin(PI*u)+.139*peck+.384*drawIn;
+    face(f,turn+wrap(forward-turn)*smooth((u-.69)/.291),pitch,effort,dt,3.83);
+    guideFish(p,dt,1.87+.84*f.len);
+    b.lip=along(f.p,jawOffset(f));
+    const away=ahead(free,forward,.052*spit);
+    away[1]+=.021*spit-.004*inspect;
+    b.hook=blend(away,b.lip,lock);
+    b.tug=.022*inspect+.213*taste+.442*drawIn;
+    towFloat(dt,.016*peck+.018*taste-.009*spit+.045*drawIn,.029*inspect+.122*peck+.119*drawIn);
+    if(test>=0&&test<.206&&b.testing<=b.taps-trials){
+      b.testing++;
+      splash(surface[0],surface[2],.069);
+      if(trials===1&&b.taps===2)gulp(f,.174);
+    }
+    if(eta>=0){
+      b.bitten=f.p.slice();b.holdAngle=f.angle;
+      change('bite');emit('bite',.41,b.hook);
+      splash(surface[0],surface[2],.263,4);lastDisturbance=clock;
+      gulp(f,.302);
     }
   }
+  function mouthing(dt){
+    const b=strike,f=fish,m=b.jaw,t=age;
+    const probe=bell(t,.477,.073)+.672*bell(t,1.29,.105);
+    const drift=smooth(t/.841),slipBack=bell(t,1.16,.246);
+    m.hold=.34+.66*smooth(t/.122);
+    m.extend=.91*bell(t,-.032,.13)+.431*probe;
+    m.open=.811*bell(t,-.02,.089)+.138*probe;
+    m.flush=bell(t,.114,.114)+.492*bell(t,.56,.11)+.395*bell(t,1.411,.086);
+    m.brake=.37+.327*slipBack;
+    const bearing=b.holdAngle+b.side*(.733*drift+.129*probe-.117*slipBack);
+    face(f,bearing,.134-.159*drift+.071*probe,.24+.19*probe,dt,3.17);
+    const point=ahead(b.bitten,bearing,.133*drift-.036*slipBack+.023*probe);
+    point[1]+=-.067*smooth(t/.291)+.023*slipBack-.024*probe;
+    guideFish(point,dt,.92);
+    b.hook=b.lip=along(f.p,jawOffset(f));
+    b.tug=.29+.427*probe+.172*drift;
+    towFloat(dt,.047+.079*smooth(t/.194)+.052*probe-.068*slipBack,.187+.267*drift+.152*probe);
+    if(t>.461&&clock-lastDisturbance>.377&&probe>.47){
+      lastDisturbance=clock;splash(surface[0],surface[2],.097+.048*probe);
+    }
+    if(t>2.38)miss('late');
+  }
+  function reject(reason){
+    const b=strike;
+    if(!fish||!b||reason==='line'){strike=null;return}
+    b.spit=reason==='late'||b.tug>.088;
+    b.exit=b.hook.slice();b.fly=axes(fish.angle,fish.pitch,fish.bank)[2];
+    if(b.spit){
+      fish.spitAt=clock;
+      gulp(fish,.27);
+    }
+  }
+  function recoil(dt){
+    const b=strike;
+    if(!b)return;
+    const returnTo=ahead(location,heading,range*.958);
+    const impulse=bell(age,.112,.078);
+    returnTo[1]=floatRise-b.leader+.057*impulse;
+    const push=b.spit?.116*impulse*smooth(age/.063):0;
+    b.hook=along(blend(b.exit,returnTo,smooth(age/.386)),b.fly,push);
+    towFloat(dt,-.023*impulse,.118*impulse);
+    if(age>=.692)strike=null;
+  }
+  // Separate neural bursts, coast and recovery. Repeat attempts shorten
+  // as work accumulates. The hook influences yaw without steering the tail
+  // as though the fish were a vehicle.
+  function launchRun(b,first=false){
+    const r=b.roll;
+    b.runAt=first?0:age;
+    b.side*=first?1:r()<.78?-1:1;
+    b.turnBack=first||r()<.51;
+    b.breach=first||r()<.448;
+    b.event=false;
+    b.force=(first?1:.717+r()*.283)*(.583+.417*b.energy);
+    b.sweep=(.51+.381*r())*(first?.81:1);
+    b.twitch=first?.138:.165+r()*.127;
+    b.span=(first?.654:.386+r()*.596)*(.763+.237*b.energy);
+    b.coast=.172+.367*r()+.295*(1-b.energy);
+    b.next=b.span+b.coast;
+    b.anchor=b.lateral;
+    b.runYaw=heading+b.side*(b.turnBack?.619+1.009*r():1.174+.741*r());
+    b.impulse=.112+.088*r();
+    b.loft=.073*r();
+  }
+  function hook(){
+    const b=strike,f=fish;
+    const q=b.hook;
+    const dx=q[0]-location[0],dz=q[2]-location[2];
+    const reach=hypot(dx,dz);
+    const close=aboard?1.761:1.407;
+    b.energy=1;
+    b.lateral=dx*cos(heading)+dz*sin(heading);
+    b.sideV=b.vr=b.vy=0;b.y=q[1];b.radius=b.start=b.tow=reach;
+    b.length=reach-.022;b.close=min(close,reach-.253);b.travel=reach-b.close;
+    b.opening={...b.jaw};
+    b.inertia=.83+.41*limit((f.len-.31)/.37);
+    b.slack=0;b.tug=.64;
+    launchRun(b,true);
+  }
   function struggle(dt){
-    const f=fish;
-    // Runs, short pauses and changes of direction are individual to a fish.
-    const p=age+f.id;
-    const flick=sin(age*2.219+wobble);
-    const rush=smooth(.5+.84*sin(age*2.79+.263)*cos(.541*p));
-    surge=damp(surge,rush,dt*3.56);
-    const drag=.52+.25*surge+.189*f.len;
-    strain=limit(strain+dt*(reeling?.12+.363*surge+.054*f.len:-.643+.156*surge),.086,1.08);
-    if(strain>1)loss+=dt;else loss=max(0,loss-1.52*dt);
-    if(loss>.89){miss('line');return}
-    const take=(.221-.087*surge)*(.57/limit(f.len,.42,.64))**.53;
-    progress=limit(progress+dt*(reeling?take:-.042*drag));
-    const sideways=flick*.435+.19*sin(4.86*age+wobble);
-    let d=mix(range,aboard?1.69:1.4,progress)-.153*sin(2.731*age);
-    const pt=ahead(location,heading,d);
-    const pos=ahead(pt,heading+PI/2,sideways*min(1,age*2.52));
-    const posY=-.11-.145*sin(p*2.79)**2-.14*surge;
-    if(clear(pos[0],posY,pos[2],.12)){pt[0]=pos[0];pt[2]=pos[2]}
-    const da=atan2(pt[0]-f.p[0],f.p[2]-pt[2]);
-    face(f,da,.27+.162*sin(p*1.2),.62+.394*surge,dt,4.66);
-    f.p=blend(f.p,[pt[0],posY,pt[2]],1-exp(-dt*10.3));
-    const nose=ahead(f.p,f.angle,f.len*.35);
-    bait[0]=nose[0];bait[2]=nose[2];
-    surface=[nose[0],floatRise-.068*surge+.008*cos(p*17.),nose[2]];
-    if(clock>=waterAt&&f.p[1]>-.26){
-      splash(f.p[0],f.p[2],.161+.256*drag,Math.round(5*surge+2));
-      emit('splash',.28+.19*surge,f.p);waterAt=clock+.29+.21*random();
+    const b=strike,f=fish,m=b.jaw;
+    if(!b||!dt)return;
+    if(age>=b.runAt+b.next)launchRun(b);
+    const t=age-b.runAt,attack=t/b.span;
+    const taper=smooth((t-.025)/.157)*(1-smooth((attack-.45)/.57));
+    const burst=b.force*taper;
+    const coil=bell(t,.068,.047),counter=bell(t,.163,.065),echo=bell(t,.279,.097);
+    const twist=coil-.841*counter+.263*echo;
+    const snap=bell(t,b.twitch,.122)*sin((t-b.twitch)*44.63);
+    const wind=b.force*(.863*burst+.424*counter);
+    const relaxed=smooth((t-b.span+.026)/.172);
+    surge=damp(surge,limit(wind),dt*(wind>surge?14.82:7.64));
+    b.energy=limit(b.energy+dt*(.021*relaxed-.112*burst-.031*strain-.019*max(0,reeling)),.124,1);
+    const take=b.travel*(.213-.076*surge)*(.561/limit(f.len,.41,.65))**.44;
+    const pay=b.travel*(.004+.054*surge);
+    const spool=reeling?-take:pay;
+    // The elastic part includes the flex of the rod, not just the leader.
+    // Winding faster than the centre of the fish can move loads this spring.
+    // Opening the reel releases stored bend before paying line back out.
+    const loading=reeling?(.058+.091*surge+.019*b.inertia)*(.846+.154*b.energy):-.246+.047*surge;
+    b.tow=limit(b.tow+dt*spool,b.close,b.start);
+    b.length=limit(b.length+dt*(spool-loading),b.tow-.411,b.tow+.077);
+    const dash=(b.impulse*burst-.049*coil)*b.inertia;
+    const target=b.tow+dash*(1-.78*smooth((progress-.83)/.17));
+    const lane=min(.958,b.tow*.273)*(.456+.544*b.energy);
+    const sweep=b.anchor+(b.side*lane*b.sweep-b.anchor)*smooth(t/(b.span+.074));
+    const dip=b.breach?.009+.063*(1-b.energy):.093+b.loft;
+    const floor=min(-.048,floatRise-(.121+dip+.101*relaxed)+
+      (b.breach?.061*burst:-.122*burst)-.039*coil+.027*snap);
+    const n=Math.ceil(dt*120),h=dt/n;
+    for(let i=0;i<n;i++){
+      b.vr+=h*(169*(target-b.radius)-21.6*b.vr);
+      b.radius+=h*b.vr;
+      b.sideV+=h*(105*(sweep-b.lateral)-15.3*b.sideV);
+      b.lateral+=h*b.sideV;
+      b.vy+=h*(137*(floor-b.y)-18.4*b.vy);
+      b.y+=h*b.vy;
+    }
+    // Brake with the pectorals between strokes, and let the tail coast.
+    // A short asymmetric S stroke and a tight C stroke alternate by event.
+    const side=b.side*b.force;
+    const caught=smooth(age/.217);
+    const swivel=1.21*twist+.182*burst;
+    m.turn=side*(b.turnBack?swivel:.731*swivel);
+    m.reverse=b.turnBack?0:side*1.42*(bell(t,.106,.057)-.749*bell(t,.204,.070));
+    m.shake=side*(.604*snap+.201*counter+.171*echo);
+    m.twist=side*(.255*twist+.071*snap);
+    m.hold=.947;
+    m.kick=limit(b.force*(.382*coil+.563*counter+burst*.713));
+    m.extend=b.opening.extend*(1-caught)+.118*echo;
+    m.open=b.opening.open*(1-caught)+.074*counter+.048*echo;
+    m.flush=b.opening.flush*(1-caught)+.779*echo+.414*relaxed;
+    m.brake=.46*relaxed;
+    let angle=b.runYaw+side*(.471*counter-.268*echo);
+    angle+=wrap(heading+PI-b.side*.86-angle)*(.37*relaxed+.449*progress);
+    const tilt=limit(-.58*b.vy+.047+.131*counter-.099*coil,-.397,.392);
+    face(f,angle,tilt,.112+.719*burst+.214*counter,dt,4.47+3.18*coil+2.47*counter);
+    f.phase=(f.phase+dt*(4.81*burst+5.23*counter))%tau;
+    f.bank=damp(f.bank,limit(f.bank+m.twist,-.45,.45),dt*9.8);
+    const local=jawOffset(f);
+    const lat=b.lateral+side*(.014*snap+.017*counter);
+    const radial=sqrt(max(.09,b.radius*b.radius-lat*lat));
+    let mouth=ahead(ahead(location,heading,radial),heading+.5*PI,lat);
+    mouth[1]=b.y;
+    // The origin follows the moving lip. Never stretch the line by the
+    // entire length of a head when the koi turns away from the angler.
+    const centre=along(mouth,local,-1);
+    guideFish(centre,dt,1.761+1.74*f.len+.634*surge);
+    b.hook=b.lip=along(f.p,local);
+    bait[0]=b.hook[0];bait[2]=b.hook[2];
+    const extension=b.radius-b.length+limit(dist(b.hook,location)-b.radius,-.058,.084);
+    b.slack=limit(-extension/.084);
+    const shock=exp(-age*6.92)*.284+.074*abs(snap);
+    const load=.072+2.51*max(0,extension)+.143*surge+shock+.063*max(0,b.vr);
+    strain=damp(strain,limit(load,.064,1.132),dt*(load>strain?14.2:8.73));
+    b.tug=limit(.52*strain+.46*surge-.186*b.slack);
+    if(strain>1)loss+=dt;else loss=max(0,loss-1.59*dt);
+    if(loss>.721){miss('line');return}
+    progress=limit((b.start-b.tow)/b.travel);
+    towFloat(dt,.014*surge+.021*coil,.142+.415*strain+.163*surge+.091*snap);
+    if(!b.event&&t>b.span*.47&&b.lip[1]>-.218){
+      b.event=true;
+      if(b.breach&&t<.914&&b.lip[1]>-.149)gulp(f,.196+.492*b.force);
+    }
+    const tipY=f.p[1]-.382*f.len*sin(f.pitch);
+    if(clock>=waterAt&&tipY>-.153&&m.kick>.29){
+      const tail=ahead(f.p,f.angle,-.369*f.len);
+      const crest=limit((.153+tipY)/.134);
+      const power=limit(.117+.313*m.kick+.337*crest,.18,.74);
+      splash(tail[0],tail[2],power,Math.round(3+10*power));
+      emit('splash',power,tail);waterAt=clock+.253+.279*b.roll();
     }
     if(progress>=1){
       change('lift');origin=f.p.slice();splash(...[origin[0],origin[2],.456,16]);
@@ -484,13 +919,10 @@ export function createOuting(lake,clear,emit=()=>{}){
         change('wait');splash(bait[0],bait[2],.33,10);
         emit('splash',.49,bait);pickFish();lastDisturbance=clock;
       }
-    }else if(phase==='wait')easeIn(dt);
-    else if(phase==='bite'){
-      face(fish,fish.angle+.263*sin(age*4),.29,.4,dt);
-      surface=[bait[0],floatRise-.131*smooth(age*6)+.029*sin(age*11),bait[2]];
-      if(clock>lastDisturbance+.427){lastDisturbance=clock;splash(bait[0],bait[2],.19)}
-      if(age>2.38)miss('late');
-    }else if(phase==='fight')struggle(dt);
+    }else if(phase==='wait')approach(dt);
+    else if(phase==='bite')mouthing(dt);
+    else if(phase==='lost'&&strike)recoil(dt);
+    else if(phase==='fight')struggle(dt);
     else if(phase==='lift'&&age>.769)finishFish();
     else if(phase==='drop'&&age>.633){
       freeFish(true);change('released');
@@ -535,9 +967,8 @@ export function createOuting(lake,clear,emit=()=>{}){
   }
 
   function fishMesh(draw,f,p,frame,mode,elapsed){
-    const effort=mode==='net'?.13:f.motion;
-    const state={phase:f.phase,effort,seed:f.id,turn:-f.bank*12.94,pitch:f.pitch,mode,time:clock,age:elapsed};
-    draw(1,p,...frame,[f.phase,effort,f.breed,f.id],f.len,state);
+    const state=pose(f,mode,elapsed);
+    draw(1,p,...frame,[f.phase,state.effort,f.breed,f.id],f.len,state);
   }
   function net(draw){
     const lifting=phase==='lift',dropping=phase==='drop',scale=fish.len;
@@ -589,28 +1020,35 @@ export function createOuting(lake,clear,emit=()=>{}){
     const left=cam[3];
     const k=limit(aspect,.432,2.1);
     const handle=along(along(along(eye,f,.489),r,.132*k),u,-.197);
-    const pull=phase==='fight'?.148+.442*strain:phase==='cast'?.161*Math.exp(-((age-.21)**2)/.0048):.034;
+    const load=phase==='fight'?limit(strain):0;
+    const biteMotion=phase==='wait'||phase==='bite'?strike?.tug||0:0;
+    const pull=phase==='fight'?.099+.463*load+.052*abs(strike.jaw.shake):phase==='cast'?.161*Math.exp(-((age-.21)**2)/.0048):.034+.083*biteMotion;
     const arc=phase==='cast'?.568*Math.exp(-((age-.118)**2)/.0066)-.241*Math.exp(-((age-.283)**2)/.011):0;
-    const nibble=phase==='bite'?.032*sin(clock*19.1):0;
-    const flex=phase==='fight'?.299+strain*.033+.044*sin(age*14.17)+.19*exp(-age*7):0;
-    const a=left+.045*k+flex*.21;
-    const pitch=.033+.012*sin(1.598*clock)+arc+flex+.28*(cam[4]+.27)+nibble;
+    const nibble=biteMotion*(.043+.009*sin(clock*18.72));
+    const flex=phase==='fight'?.237+.094*load+.021*strike.jaw.shake+.211*exp(-age*7)+.416*smooth((progress-.491)/.509):0;
+    const response=phase==='fight'?limit(strike.lateral/max(1.9,strike.radius),-.24,.24):0;
+    const a=left+.045*k+.19*flex+.432*response;
+    const pitch=.033+.012*sin(1.598*clock)+arc+flex+.28*(cam[4]+.27)-nibble;
     const frame=axes(a,pitch,-.094);
     draw(2,handle,...frame,[pull,0,0,0]);
     tip=along(along(handle,frame[2],2.162-.189*pull*pull),frame[1],-pull-.012);
-    const lineOut=phase==='fight'||phase==='wait'||phase==='bite'||phase==='cast';
+    const lineOut=phase==='fight'||phase==='wait'||phase==='bite'||phase==='cast'||phase==='lost'&&strike;
     let end,sag;
     if(lineOut&&surface){
-      const dip=phase==='fight'?surge*.577:.021;
-      const axesB=axes(heading,.034*sin(clock*4.2)+dip,.074*sin(clock*3.8));
+      const b=strike;
+      const axesB=b?b.face:axes(heading,.034*sin(clock*4.2)+.021,.074*sin(clock*3.8));
       draw(4,surface,...axesB,zero);
       end=along(surface,axesB[1],.069);
-      const slack=phase==='fight'?.014:phase==='cast'?.074:.134;
+      const slack=phase==='fight'?.005+.062*(1-load)**2+.118*b.slack:phase==='cast'?.074:.123-.105*biteMotion;
       sag=along([0,-slack,0],r,slack*.42*sin(clock*.83));
-      if(fish&&(phase==='bite'||phase==='fight')){
-        const nose=ahead(fish.p,fish.angle,fish.len*.409);
-        nose[1]+=sin(fish.pitch)*fish.len*.4;
-        draw(3,surface,X,[.001,-.008,.001],nose,zero);
+      if(b){
+        const keel=along(surface,axesB[1],-.076);
+        const q=b.hook;
+        const hookEye=along(along(along(q,axesB[1],.0087),axesB[0],-.0037),axesB[2],.0007);
+        const span=hypot(...q.map((x,i)=>x-keel[i]));
+        const loose=limit((b.leader-.076)-span,0,.058);
+        draw(3,keel,X,[.11*loose,-.002-.33*loose,.16*loose],hookEye,zero);
+        draw(5,hookEye,...axesB,zero);
       }
     }else{
       end=along(tip,r,.051*sin(clock*2.29));
@@ -642,7 +1080,10 @@ export function createOuting(lake,clear,emit=()=>{}){
     if(dt){
       waterStep(dt);
       if(craft)steer(dt);
-      shoal(dt);
+      const frameEnd=clock;
+      const n=Math.ceil(dt*60),sub=dt/n;
+      for(let k=1;k<=n;k++){clock=frameEnd-(n-k)*sub;shoal(sub);}
+      clock=frameEnd;
     }
     cam=angling?angle(dt):aboard?pilot(dt):null;
     return cam||base;
@@ -663,7 +1104,7 @@ export function createOuting(lake,clear,emit=()=>{}){
   }
   function endCatch(){
     freeFish(phase==='lift'||phase==='net'||phase==='drop');
-    angling=false;change('idle');stop();
+    strike=null;angling=false;change('idle');stop();
   }
   function leave(){
     if(angling)endCatch();
@@ -684,12 +1125,14 @@ export function createOuting(lake,clear,emit=()=>{}){
       cabin=!cabin;offset=tilt=0;
     }
   }
-  function reset(){leave();craft=null;impacts.length=0;spray.clear();wetted.fill(0);floatRise=0}
+  function reset(){leave();resetFright();craft=null;impacts.length=0;spray.clear();wetted.fill(0);floatRise=0}
   function zoomIn(v){
     if(angling&&phase==='aim')reach=limit(reach+v,2.71,6.8);
     else if(aboard)zoom=limit(zoom+v*.163,.669,1.49);
   }
   return {step,toggle,leave,reset,stop,key,stick,turnLook,zoomIn,meshes,impacts,lake,spray,freeSurface,
+    disturb,touchWater,
+    get shocks(){return {...shockLog}},
     get reedShoal(){return school},
     get hydro(){
       const b=craft,h=b?.oars,q=surface||bait;

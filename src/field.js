@@ -105,7 +105,7 @@ async function allocate(){
     return textures.get(key);
   }
   function geometry(bytes,usage,sorted){
-    const key=[usage,bytes.byteOffset,bytes.byteLength].join('/');
+    const key=[usage,bytes.byteOffset,bytes.byteLength,sorted?1:0].join('/');
     if(!buffers.has(key))buffers.set(key,put(device,sorted||bytes,usage));
     return buffers.get(key);
   }
@@ -117,11 +117,11 @@ async function allocate(){
 }
 
 const fieldKernels=new WeakMap();
-function fieldPrograms(device){
-  if(!fieldKernels.has(device))fieldKernels.set(device,buildFieldPrograms(device));
+function fieldPrograms(device,mobile){
+  if(!fieldKernels.has(device))fieldKernels.set(device,buildFieldPrograms(device,mobile));
   return fieldKernels.get(device);
 }
-async function buildFieldPrograms(device){
+async function buildFieldPrograms(device,mobile){
   const fmt=navigator.gpu.getPreferredCanvasFormat();
   const makeShader=async(label,code)=>{
     const m=device.createShaderModule({label,code});
@@ -144,21 +144,44 @@ async function buildFieldPrograms(device){
   const postLayout=layout([tex(0),tex(1,'depth'),sampler(2),tex(3),uniform(4)]);
   const pipeline=(name,layouts,module,vs,fs,buffers,format,depth,bias=0)=>device.createRenderPipelineAsync({
     label:name,layout:device.createPipelineLayout({bindGroupLayouts:layouts}),
-    vertex:{module,entryPoint:vs,buffers},fragment:{module,entryPoint:fs,targets:format?(fs==='grade'?[{format},{format:HDR}]:fs.startsWith('sample')?[{format},{format:'r16uint'}]:[{format}]):[]},
+    vertex:{module,entryPoint:vs,buffers},fragment:{module,entryPoint:fs,targets:(fs==='rockDepth'||fs==='leafDepth')?[{format,writeMask:0}]:format?(fs==='grade'?[{format},{format:HDR}]:fs.startsWith('sample')?[{format},{format:'r16uint'}]:[{format}]):[]},
     primitive:{topology:'triangle-list',cullMode:'none'},
-    depthStencil:depth?{format:Z,depthWriteEnabled:depth==='write',depthCompare:depth==='write'?'less':'always',depthBias:bias,depthBiasSlopeScale:bias?1.5:0}:undefined
+    depthStencil:depth?{format:Z,depthWriteEnabled:depth==='write',depthCompare:fs==='ground'?'less-equal':depth==='write'?'less':'always',depthBias:bias,depthBiasSlopeScale:bias?1.5:0}:undefined
   });
   const attr=(shaderLocation,offset,format='float32x3')=>({shaderLocation,offset,format});
   const inputs=[{arrayStride:20,attributes:[attr(0,0),attr(1,12,'snorm8x4'),attr(2,16,'float16x2')]},{arrayStride:48,stepMode:'instance',attributes:[0,1,2,3].map(i=>attr(3+i,12*i))}];
+  const rockDepth=pipeline('Terrain coverage',[globalLayout,matLayout],terrain,'place','rockDepth',inputs,HDR,'write');
+  const leafDepth=pipeline('Leaf coverage',[globalLayout,matLayout],terrain,'place','leafDepth',inputs,HDR,'write');
   const ground=pipeline('Forest',[globalLayout,matLayout],terrain,'place','ground',inputs,HDR,'write');
   const sampledGround=pipeline('Gather terrain ID',[globalLayout,matLayout],terrain,'place','sampleGround',inputs,HDR,'write');
   const sampledSky=pipeline('Clear terrain ID',[globalLayout],terrain,'plane','sampleSky',[],HDR,'read');
   const shadow=pipeline('Sun visibility',[sunLayout,matLayout],terrain,'place','shadow',inputs,null,'write',2);
   const atmosphere=pipeline('Dome',[globalLayout],terrain,'plane','sky',[],HDR,'read');
   const grade=pipeline('Presentation',[globalLayout,postLayout],post,'plane','grade',[],fmt,false);
-  const queue={ground,sampledGround,sampledSky,shadow,atmosphere,grade};
+  const queue={rockDepth,leafDepth,ground,sampledGround,sampledSky,shadow,atmosphere,grade};
   const all=await Promise.all(Object.values(queue));
-  return {bind,globalLayout,sunLayout,matLayout,postLayout,...Object.fromEntries(Object.keys(queue).map((name,i)=>[name,all[i]]))};
+  const programs={bind,globalLayout,sunLayout,matLayout,postLayout,...Object.fromEntries(Object.keys(queue).map((name,i)=>[name,all[i]]))};
+  // Keep the generic pipeline available until every specialized variant
+  // is ready. This avoids an extra render bundle for each loading step.
+  // A desktop colour pass consumes the matching depth mask. Tile-based
+  // devices use the ordinary single-pass path and test alpha in colour.
+  const variantLayout=device.createPipelineLayout({bindGroupLayouts:[globalLayout,matLayout]});
+  async function specialize(maskedDepth){
+    const variants=[];
+    await Promise.all([0,2,1,5,4].map(async materialKind=>{
+      const constants={materialKind};
+      variants[materialKind]=await device.createRenderPipelineAsync({
+        label:'Ravine material '+materialKind,layout:variantLayout,
+        vertex:{module:terrain,entryPoint:'place',buffers:inputs,constants},
+        fragment:{module:terrain,entryPoint:'ground',targets:[{format:HDR}],constants:{...constants,maskedDepth:+maskedDepth}},
+        primitive:{topology:'triangle-list',cullMode:'none'},
+        depthStencil:{format:Z,depthWriteEnabled:!maskedDepth,depthCompare:maskedDepth?'equal':'less-equal'}
+      });
+    }));
+    programs.variants=variants;
+  }
+  specialize(!mobile).catch(e=>console.warn('Ravine material fallback',e.message));
+  return programs;
 }
 // Common material archives are keyed by range in graphics.image, so the
 // renderer will pick up these exact textures, even during a scene change.
@@ -176,7 +199,7 @@ export async function primeFallsMaterials(shading){
 }
 export function prepareField(){
   // A rejected pipeline is surfaced by openField when this view is used.
-  graphics().then(({device})=>Promise.all([prepareWater(device,anchor),fieldPrograms(device)])).catch(()=>{});
+  graphics().then(({device,mobile})=>Promise.all([prepareWater(device,anchor),fieldPrograms(device,mobile)])).catch(()=>{});
 }
 export async function openField(canvas,read,progress=()=>{}){
   const shared=await graphics();
@@ -187,9 +210,9 @@ export async function openField(canvas,read,progress=()=>{}){
   device.addEventListener('uncapturederror',e=>{if(errors.length<4)console.error('GPU',e.error.message);errors.push(e.error.message)});
   progress(.06);
   const [programs,geo,shading,ambient]=await Promise.all([
-    fieldPrograms(device),read('geometry').then(zipOpen),read('shading'),read('skylight').then(zipOpen)
+    fieldPrograms(device,shared.mobile),read('geometry').then(zipOpen),read('shading'),read('skylight').then(zipOpen)
   ]);
-  const {bind,globalLayout,sunLayout,matLayout,postLayout,ground,sampledGround,sampledSky,shadow,atmosphere,grade}=programs;
+  const {bind,globalLayout,sunLayout,matLayout,postLayout,rockDepth,leafDepth,ground,sampledGround,sampledSky,shadow,atmosphere,grade}=programs;
   device.pushErrorScope('validation');
   const [level,g]=header(geo);
   const fluid=window.waterPlay?.fluid.falls;
@@ -216,7 +239,7 @@ export async function openField(canvas,read,progress=()=>{}){
       const style=k==='Leaf63'?.11:k==='Leaf29'?.04:k==='Study_tjcoefsda'?.52:k==='Study_rdCuF'?.48:k==='Study_ve1hda1'?.17:k==='Study_tlwxfhrfa'?.36:k==='Study_ti4sfikda'?.29:0;
       const props=put(device,new Float32Array([m.kind,wind,1,style]),GPUBufferUsage.UNIFORM);
       const bg=bind(matLayout,[color.createView(),normal.createView(),{buffer:props}]);
-      materials[k]={color,normal,bg};
+      materials[k]={color,normal,bg,kind:m.kind};
       progress(.39+(++done)*.49/Object.keys(textures).length);
     }
   };
@@ -224,10 +247,10 @@ export async function openField(canvas,read,progress=()=>{}){
   for(const [key,kind] of Object.entries({Rainleaf:5,Fan:6,Rose:7,Creeper:8})){
     const ref={color:materials.LeafVein?.color||materials.Leaf20.color,normal:materials.Understory.normal};
     const props=put(device,new Float32Array([kind,kind===7?.007:kind===6?.024:.013,1,0]),GPUBufferUsage.UNIFORM);
-    materials[key]={bg:bind(matLayout,[ref.color.createView(),ref.normal.createView(),{buffer:props}])};
+    materials[key]={kind,bg:bind(matLayout,[ref.color.createView(),ref.normal.createView(),{buffer:props}])};
   }
   const toGpu=(part,name)=>part.levels.map((l,lod)=>{
-    const cut=lod===0?branchRanges(name,l,g):null;
+    const cut=lod===0||/^(Oak|Crown|Trunk)$/.test(name)?branchRanges(name,l,g,lod):null;
     return {ranges:cut?.ranges,
     v:geometry(g(l.v),GPUBufferUsage.VERTEX),
     i:geometry(g(l.i),GPUBufferUsage.INDEX,cut?.indices),count:l.i[1]/(l.small?2:4),format:l.small?'uint16':'uint32'
@@ -245,8 +268,8 @@ export async function openField(canvas,read,progress=()=>{}){
       instances.push({m,center,r:s*o.radius});
     }
     maxCount+=instances.length;
-    const parts=o.parts.map(part=>({mat:materials[part.mat].bg,levels:toGpu(part,o.name)}));
-    return {name:o.name,instances,parts,hasLod:parts.some(p=>p.levels.length>1)};
+    const parts=o.parts.map(part=>({mat:materials[part.mat].bg,kind:materials[part.mat].kind,levels:toGpu(part,o.name)}));
+    return {name:o.name,instances,parts,bins:[[],[]],hasLod:parts.some(p=>p.levels.length>1)};
   });
   const foliage=foliageVisibility(device,level.models,objects,g);
   const details=window.waterPlay?.terrain?.area(objects,'falls');
@@ -284,18 +307,35 @@ export async function openField(canvas,read,progress=()=>{}){
     a.set(shared.movingVP,64);a[80]=+shared.shadowEnabled;a[81]=params.reflectionGain;
     device.queue.writeBuffer(state.ubo,0,a);
   }
-  function drawGeometry(pass,state,cam,isSun,mirrored){
+  function drawGeometry(pass,state,cam,isSun,mirrored,prime=false){
     const planes=planeSet(cam.vp);
     const separate=state!==radiance;
     const reserve=separate?foliage.slots:0;
     let k=reserve,tris=0;
     const all=state.placements;
     const cut=state===main?details?.frame:state===reflection?details?.mirror:null;
-    pass.setPipeline(isSun?shadow:cut?.capturing?sampledGround:ground);pass.setBindGroup(0,state.bg);
+    let current=prime?rockDepth:isSun?shadow:cut?.capturing?sampledGround:ground;
+    const variants=prime||shared.mobile&&current===ground?programs.variants:null;
+    const pending=state.pending||=[];
+    let n=0;
+    function use(part){
+      const next=variants?.[part.kind]||ground;
+      if(current!==next){current=next;pass.setPipeline(next);}
+    }
+    function submit(part,v,i,format,count,instances,first,base){
+      if(prime){
+        const entry=pending[n]||(pending[n]={});n++;
+        entry.part=part;entry.v=v;entry.i=i;entry.format=format;
+        entry.count=count;entry.instances=instances;entry.first=first;entry.base=base;
+      }else if(variants)use(part);
+      pass.setBindGroup(1,part.mat);pass.setVertexBuffer(0,v);pass.setIndexBuffer(i,format);
+      pass.drawIndexed(count,instances,first,0,base);
+    }
+    pass.setPipeline(current);pass.setBindGroup(0,state.bg);
     pass.setVertexBuffer(1,state.instances);
     for(const model of separate?foliage.opaque:objects){
-      const near=[],far=[];
-      const threshold=mirrored?.177:.080;
+      const [near,far]=model.bins;near.length=far.length=0;
+      const threshold=shared.mobile?(mirrored?.218:.107):(mirrored?.177:.080);
       for(const s of model.instances){
         const {center:c,r}=s;
         if(!isSun && (mirrored && (cam.eye[1]<0 ? c[1]+r<0 : c[1]-r>0) || !inside(planes,c,r))) continue;
@@ -303,16 +343,14 @@ export async function openField(canvas,read,progress=()=>{}){
         if(!isSun && r/d<(mirrored?.015:.006)/params.detail)continue;
         const selected=cut?.active.get(s);
         if(selected){
-          pass.setBindGroup(1,model.parts[0].mat);
-          pass.setVertexBuffer(0,selected.v);
-          pass.setIndexBuffer(cut.dest,'uint32');
-          pass.drawIndexed(selected.count,1,selected.start,0,k);
+          submit(model.parts[0],selected.v,cut.dest,'uint32',selected.count,1,selected.start,k);
           if(cut.capturing)cut.ids[k]=s;
           all.set(s.m,12*k++);
           tris+=selected.count/3;
           continue;
         }
-        if(!isSun && model.hasLod && r/d<threshold/params.detail)far.push(s);else near.push(s);
+        const unseen=cut?.epoch>=2&&!cut.history.has(s)&&d>6;
+        if(!isSun&&model.hasLod&&r/d<(unseen?threshold*1.46:threshold)/params.detail)far.push(s);else near.push(s);
       }
       for(let lod=0;lod<2;lod++){
         const group=lod?far:near;
@@ -321,9 +359,7 @@ export async function openField(canvas,read,progress=()=>{}){
         for(const s of group){if(cut?.capturing)cut.ids[k]=s;all.set(s.m,12*k++);}
         for(const part of model.parts){
           const mesh=part.levels[lod]||part.levels[0];
-          pass.setBindGroup(1,part.mat);
-          pass.setVertexBuffer(0,mesh.v);pass.setIndexBuffer(mesh.i,mesh.format);
-          pass.drawIndexed(mesh.count,group.length,0,0,base);
+          submit(part,mesh.v,mesh.i,mesh.format,mesh.count,group.length,0,base);
           tris+=mesh.count*group.length/3;
         }
       }
@@ -331,6 +367,18 @@ export async function openField(canvas,read,progress=()=>{}){
     if(k>reserve)device.queue.writeBuffer(state.instances,reserve*48,all,reserve*12,(k-reserve)*12);
     k-=reserve;
     if(!mirrored&&!isSun)stats={tris,count:k,frame:frameId};
+    // Commands reference the same instance buffer and transform table
+    // used for depth. No second visibility traversal or placement upload.
+    if(prime)return color=>{
+      pass=color;current=null;
+      pass.setBindGroup(0,state.bg);pass.setVertexBuffer(1,state.instances);
+      for(let j=0;j<n;j++){
+        const entry=pending[j];
+        use(entry.part);pass.setBindGroup(1,entry.part.mat);
+        pass.setVertexBuffer(0,entry.v);pass.setIndexBuffer(entry.i,entry.format);
+        pass.drawIndexed(entry.count,entry.instances,entry.first,0,entry.base);
+      }
+    };
   }
   function resize(w,h){
     w=Math.max(4,w|0);h=Math.max(4,h|0);
@@ -385,11 +433,14 @@ export async function openField(canvas,read,progress=()=>{}){
       const census=cut?.measure(color,cam);
       let pass=enc.beginRenderPass({colorAttachments:census?[target(color),target(census)]:[target(color)],depthStencilAttachment:ztarget(depth)});
       pass.setPipeline(census?sampledSky:atmosphere);pass.setBindGroup(0,state.bg);pass.draw(3);
-      drawGeometry(pass,state,cam,false,ref);pass.end();
-      foliage.prepare(enc,state,cam,depth,params.detail,ref,false,planeSet(cam.vp));
+      const mask=!census&&!shared.mobile;
+      const shade=drawGeometry(pass,state,cam,false,ref,mask);pass.end();
+      foliage.prepare(enc,state,cam,depth,params.detail,ref,false,planeSet(cam.vp),shared.mobile);
       pass=enc.beginRenderPass({colorAttachments:census?[target(color,'load'),target(census,'load')]:[target(color,'load')],
         depthStencilAttachment:{...ztarget(depth),depthLoadOp:'load'}});
-      foliage.draw(pass,census?sampledGround:ground,state,census?[HDR,'r16uint']:[HDR]);
+      if(mask)foliage.draw(pass,leafDepth,state,[HDR]);
+      shade?.(pass);
+      foliage.draw(pass,census?sampledGround:ground,state,census?[HDR,'r16uint']:[HDR],!census?programs.variants:null);
       if(census){
         pass.end();cut.gather(enc);
         pass=enc.beginRenderPass({colorAttachments:[target(color,'load')],depthStencilAttachment:{...ztarget(depth),depthLoadOp:'load'}});
