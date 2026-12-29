@@ -1,5 +1,6 @@
 // Geometry decoding and mip generation are shared with the ravine renderer.
 import * as M from './mat4.js';
+import {geometryUpgrade,meshBuffers,immediate,verifyPlacement} from '../src/geometry.js';
 import {buildStand} from './stand.js';
 import {createMist} from './mist.js';
 import {makeFields,makeVolume} from './spectrum.js';
@@ -10,7 +11,6 @@ const inverse=a=>M.invert(M.create(),a);
 const setup=(vp,eye)=>({vp,eye,inv:inverse(vp)});
 const target=(texture,loadOp='clear')=>({view:texture.createView(),loadOp,storeOp:'store',clearValue:[0,0,0,1]});
 const ztarget=texture=>({view:texture.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'});
-const zipOpen=async buf=>new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 function header(buf) {
   const len=new DataView(buf).getUint32(0,true);
   const root=JSON.parse(new TextDecoder().decode(new Uint8Array(buf,4,len)));
@@ -113,7 +113,7 @@ export async function openLake(canvas,progress=()=>{}) {
   };
   progress(.05);
   const [[terrain,water,lens],geometry,shading,world,maps]=await Promise.all([
-    shaderTask(),read('geometry').then(zipOpen),read('shading'),read('lakeWorld').then(zipOpen),read('lakeMaterials')
+    shaderTask(),read('geometry').then(shared.readGeometry),read('shading'),read('lakeWorld').then(shared.readGeometry),read('lakeMaterials')
   ]);
   progress(.27);
   device.pushErrorScope('validation');
@@ -200,7 +200,7 @@ export async function openLake(canvas,progress=()=>{}) {
   const smoothRepeat=device.createSampler({magFilter:'linear',minFilter:'linear',addressModeU:'repeat',addressModeV:'repeat',addressModeW:'repeat'});
   const materials={};
   const [textures,bytes]=header(shading),[newTextures,newBytes]=header(maps);
-  const [level,g]=header(geometry),[lake,h]=header(world);
+  const {root:level}=geometry,{root:lake,read:h}=world;
   const arrays=range=>{const b=h(range);return new Float32Array(b.buffer,b.byteOffset,b.length/4)};
   const library=new Map(level.models.map(m=>[m.name,m]));
   const used=new Set(['Understory','SpringMoss','Riverbed']);
@@ -230,10 +230,12 @@ export async function openLake(canvas,progress=()=>{}) {
     const props=put(device,new Float32Array([kind,wind,isNew?1:0,scale]),GPUBufferUsage.UNIFORM);
     return bind(matLayout,[color.createView(),normal.createView(),{buffer:props}]);
   }
+  const grid={axis:arrays(lake.grid.axis).slice(),y:arrays(lake.grid.y).slice(),capsules:arrays(lake.capsules).slice()};
+  const initial=shared.acquireGeometry(),basin=[];
   let maxCount=0;
   const objects=lake.models.map(o=>{
     const local=!!o.parts;
-    const extract=local?h:g,ref=local?o:library.get(o.name);
+    const ref=local?o:library.get(o.name);
     const raw=arrays(o.instances);
     const instances=[];
     const [x,y,z]=ref.center;
@@ -246,15 +248,12 @@ export async function openLake(canvas,progress=()=>{}) {
     maxCount+=instances.length;
     const parts=ref.parts.map(p=>({
       mat:material(p.mat,p.kind,local),kind:p.kind??materials[p.mat].kind,
-      levels:p.levels.map(l=>{
-        const {vertex,index,upper,lower}=l.grid
-          ?restoreBasin(arrays(lake.grid.axis),arrays(lake.grid.y),h(l.n),h(l.uvAxis))
-          :{vertex:extract(l.v),index:extract(l.i)};
-        return {
-          v:local?put(device,vertex,GPUBufferUsage.VERTEX):shared.geometry(vertex,GPUBufferUsage.VERTEX),
-          i:local?put(device,index,GPUBufferUsage.INDEX):shared.geometry(index,GPUBufferUsage.INDEX),vertices:vertex.byteLength/20,
-          upper,lower,count:index.byteLength/(l.small?2:4),format:l.small?'uint16':'uint32'
-        };
+      levels:p.levels.map((l,lod)=>{
+        if(!l.grid)return immediate(meshBuffers(initial,local?world:geometry,l,null,lod));
+        const {vertex,index,upper,lower}=restoreBasin(grid.axis,grid.y,h(l.n),h(l.uvAxis));
+        const v=put(device,vertex,GPUBufferUsage.VERTEX),i=put(device,index,GPUBufferUsage.INDEX);
+        basin.push(v,i);
+        return {v,i,vertices:vertex.byteLength/20,upper,lower,count:index.length,format:'uint32'};
       })
     }));
     return {name:o.name,instances,parts,wood:/^(Oak|Crown|Trunk)$/.test(o.name),evergreen:/^ML_(Spire|Fir)/.test(o.name),shoreTree:/^(SM_HFS|ST_hfs_pine|ML_WillowSprays|ML_FernCrown|ML_RiparianHerb)/.test(o.name),nearPine:/^ML_(Spire|Fir)[0-2]$/.test(o.name),bins:[[],[],[]]};
@@ -262,7 +261,47 @@ export async function openLake(canvas,progress=()=>{}) {
   const selectStand=buildStand(objects);
   const nearFirst=objects.slice().sort((a,b)=>Number(!!a.stand)-Number(!!b.stand));
   const depthFirst=objects.slice().sort((a,b)=>Number(b.evergreen)-Number(a.evergreen));
-  const details=parent.waterPlay?.terrain?.area(objects,'lake');
+  let details=parent.waterPlay?.terrain?.area(objects,'lake');
+  const stream=geometryUpgrade(shared,initial,geometry,world,stage);
+  function* stage(lease,scene,local){
+    const src=local.root,source=new Map(scene.root.models.map(m=>[m.name,m]));
+    // Heightfield and collision arrays belong to the live simulation. Verify
+    // them without replacing or remounting them, even during a swim or tow.
+    for(const [a,range] of [[grid.axis,src.grid.axis],[grid.y,src.grid.y],[grid.capsules,src.capsules]]){
+      const b=local.read(range);
+      if(a.byteLength!==b.length)throw Error('湖床数据长度改变');
+      const view=new Float32Array(b.buffer,b.byteOffset,b.length/4);
+      for(let i=0;i<a.length;i++){
+        if((i&32767)===0)yield;
+        if(a[i]!==view[i])throw Error('湖床或碰撞数据改变');
+      }
+    }
+    const next=[];
+    for(let i=0;i<objects.length;i++){
+      const model=objects[i],o=src.models[i],parts=[];
+      verifyPlacement(model.instances,local.read(o.instances));
+      const archive=o.parts?local:scene;
+      const data=o.parts||source.get(o.name).parts;
+      for(let p=0;p<data.length;p++){
+        const part=model.parts[p],levels=[];
+        for(let lod=0;lod<data[p].levels.length;lod++){
+          const l=data[p].levels[lod];
+          levels.push(l.grid?part.levels[lod]:yield* meshBuffers(lease,archive,l,null,lod));
+        }
+        parts.push({...part,levels});
+      }
+      next.push({...model,parts});
+    }
+    return ()=>{
+      const previous=details;
+      details=parent.waterPlay?.terrain?.area(next,'lake');
+      // Retain the stand's tree pairs, per-view histories and visibility bins.
+      for(let i=0;i<objects.length;i++)objects[i].parts=next[i].parts;
+      for(const state of [main,reflection,submerged,radiance,sunlight,canopy])state.pending=null;
+      dirty=true;lastCamera=null;previousTime=-1;
+      previous?.dispose();
+    };
+  }
   const rt=(w,h,format=HDR,extra=0)=>device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING|extra});
   const sunFar=shared.shadowMap,nearSide=shared.mobile?1024:2048,sunNear=rt(nearSide,nearSide,Z);
   const fluid=parent.waterPlay.fluid.lake;
@@ -524,7 +563,10 @@ export async function openLake(canvas,progress=()=>{}) {
   const err=await device.popErrorScope();
   if(err)throw Error(err.message);
   progress(.94);
-  const grid={axis:arrays(lake.grid.axis).slice(),y:arrays(lake.grid.y).slice(),capsules:arrays(lake.capsules).slice()};
   return {draw,resize,device,adapter,params,configureSun,errors,grid,anchor:lake.camera,
-    get stats(){return stats},destroy(){moistureField.destroy();details?.dispose();ctx.unconfigure()}};
+    upgradeGeometry:stream.upgradeGeometry,get stats(){return stats},destroy(){
+      if(!stream.dispose())return;
+      for(const buffer of basin)buffer.destroy();
+      moistureField.destroy();details?.dispose();ctx.unconfigure();
+    }};
 }

@@ -115,6 +115,7 @@ const api={
   },
   gain(v){if(gpu)gpu.params.reflectionGain=v},
   releaseFrame(){gpu?.resize(4,4)},
+  upgradeGeometry(level,world){return gpu.upgradeGeometry(level,world)},
   setQuality(value){
     if(level===value)return;
     level=value;scale=1;slow=fast=0;layout();

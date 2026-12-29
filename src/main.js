@@ -3,6 +3,7 @@ import {asset,keyReady,sizes,trimCache} from './bank.js';
 import {navigation,clamp} from './flow.js';
 import {expedition} from './expedition.js';
 import {riverAudio} from './river-audio.js';
+import {sceneStream} from './scene-stream.js';
 import lakeMarkup from './lake-document.js';
 
 const $=id=>document.getElementById(id),body=document.body,stage=$('stage');
@@ -35,6 +36,8 @@ const playWater=window.waterPlay=expedition({
   hud:active=>lake?.hideUI(true,!active&&!clean),
   applyGain:v=>{if(field)field.params.reflectionGain=v;lake?.gain(v)}
 });
+const stream=sceneStream(sceneFiles,scene=>scene===page&&ready,graphics,playWater,
+                         scene=>scene==='lake'?lake:field);
 const setIcon=(id,sym)=>$(id).querySelector('use').setAttribute('href','#i-'+sym);
 const label=(id,title,shortcut)=>{$(id).title=title+' ('+shortcut+')';$(id).setAttribute('aria-label',title)};
 const loaded=()=>{body.classList.remove('waiting');ready=true;body.dataset.ready='1';showError=false;$('warn').hidden=true};
@@ -76,9 +79,9 @@ function read(id,scene='falls'){
   return fetchRange(id,scene);
 }
 function fetchRange(id,scene){
-  const names=sceneFiles[scene];
-  return asset(id,n=>{
-    amount[id]=n;
+  const names=stream.names(scene);
+  return stream.fetch(id,scene,(file,n)=>{
+    amount[file]=n;
     progress(scene,.035+.69*names.reduce((sum,k)=>sum+(amount[k]||0),0)/sizes(names));
   });
 }
@@ -228,8 +231,11 @@ async function switchTo(dest){
   refresh();
   try{
     opening.clear();
+    body.dataset.detail='loading';
+    if(isNew&&!other)prepareField();
+    if(isNew)await stream.plan(dest);
+    if(revision!==version)return;
     if(isNew&&!other){
-      prepareField();
       const surface=fetchRange('shading',page);
       opening.set('falls/shading',surface);
       surface.then(primeFallsMaterials).catch(()=>{});
@@ -252,7 +258,7 @@ async function switchTo(dest){
     }
     if(revision!==version)return;
     opening.clear();
-    progress(page,1);loaded();focus();refresh();reveal();begin();void trimCache();
+    progress(page,1);loaded();focus();refresh();reveal();begin();void trimCache();void stream.resume(dest);
   }catch(e){if(revision===version){opening.clear();error(e)}}
 }
 function reset(){

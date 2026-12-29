@@ -1,5 +1,6 @@
 // World units are meters, +Y is up. The input is the unwrapped RFL1 file.
 // A transport may gzip the file, provided it is unwrapped before decodeFlip.
+import {preview,fullTracks,pondFilter} from './waterfall-preview.js';
 export const FLIP_ORIGIN=Object.freeze({LIQUID:0,IMPACT:1,ROLLER:2,ROCK:3,UPWELLING:4,FINE:5});
 export const FLIP_KIND=Object.freeze({SHEET:0,DROP:1,SPRAY:2,FOAM:3,BUBBLE:4});
 
@@ -23,11 +24,11 @@ export const FLIP_KIND=Object.freeze({SHEET:0,DROP:1,SPRAY:2,FOAM:3,BUBBLE:4});
  * Passing null for particles skips the trajectory, ID and effect buffers.
  */
 export function decodeFlip(input,sprayBytes=null){
-  const bytes=ArrayBuffer.isView(input)
+  let bytes=ArrayBuffer.isView(input)
     ?new Uint8Array(input.buffer,input.byteOffset,input.byteLength):new Uint8Array(input);
   if(bytes.length<80||bytes[0]!==82||bytes[1]!==70||bytes[2]!==76||bytes[3]!==49)
     throw new Error('Expected an uncompressed RFL1 waterfall cache');
-  const b=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  let b=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   const u=i=>b.getUint16(i,true),f=i=>b.getFloat32(i,true);
   const width=u(4),height=u(6),frames=u(8),fps=u(10),fade=u(12);
   const bounds=[f(16),f(20),f(24),f(28)], [xMin,zMin,xMax,zMax]=bounds;
@@ -87,7 +88,15 @@ export function decodeFlip(input,sprayBytes=null){
   }
   let maxParticles=0;
   for(let i=0;i<period;i++)maxParticles=Math.max(maxParticles,counts[i]+(i<fade?counts[i+period]:0));
-  const view=new Int8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  let view=new Int8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  let reconstruct=preview(bytes,2,2)?pondFilter(width,height):null;
+  async function prepareUpgrade(input){
+    const next=await fullTracks(bytes,input,trackBase,base);
+    const values=new DataView(next.buffer,next.byteOffset,next.length);
+    const signed=new Int8Array(next.buffer,next.byteOffset,next.length);
+    return ()=>{bytes=next;b=values;view=signed;reconstruct=null};
+  }
+  function dispose(){bytes=b=view=reconstruct=null}
   function addGrid(frame,q,weight,grid,blend){
     const left=(1-q)*weight,right=q*weight;
     for(let i=0,a=80+frame*cells*5,z=a+cells*5;i<cells*4;i+=4,a+=5,z+=5){
@@ -164,6 +173,7 @@ export function decodeFlip(input,sprayBytes=null){
     if(grid){
       addGrid(frame,q,w,grid,false);
       if(w<1)addGrid(frame+period,q,1-w,grid,true);
+      reconstruct?.(grid);
     }
     if(!particles)return 0;
     let end=append(frame,q,w,particles,0,ids,fx);
@@ -171,5 +181,5 @@ export function decodeFlip(input,sprayBytes=null){
     return end/8;
   }
   return {duration,fps,bounds,width,height,xMin,zMin,xMax,zMax,dx,dz,maxParticles,
-    frames,overlap:fade/fps,particleSeparation,hasFX:!!events,sample};
+    frames,overlap:fade/fps,particleSeparation,hasFX:!!events,sample,prepareUpgrade,dispose};
 }

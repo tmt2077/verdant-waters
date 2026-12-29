@@ -8,67 +8,85 @@ export function nullProfiles(device){
  });
  return fallback.get(device);
 }
-export async function materialLayers(shared,payload){
+export async function materialLayers(shared,payload,active=null){
  const {device,mobile}=shared;
  const view=new Uint8Array(payload);
  const raw=new DataView(view.buffer,view.byteOffset,view.byteLength);
- if(raw.getUint32(0)!==0x464c5833||raw.getUint32(8,true)!==16||raw.getUint32(12,true)!==4)throw Error('水材质格式有误');
+ const preview=raw.getUint32(0)===0x464c5834;
+ if((!preview&&raw.getUint32(0)!==0x464c5833)||raw.getUint32(8,true)!==16||raw.getUint32(12,true)!==4)throw Error('水材质格式有误');
  const count=raw.getUint32(4,true),size=raw.getUint32(16,true);
  const scale=mobile?2:1;
  const levels=1+Math.log2(size/scale);
  const usage=GPUTextureUsage;
- const atlas=device.createTexture({label:'Water surface channels',size:[size/scale,size/scale,2],format:'rgba8unorm',mipLevelCount:levels,
+ if(active&&(preview||active.atlas.width!==size/scale||count!==active.count))throw Error('水材质级别不匹配');
+ const atlas=active?.atlas||device.createTexture({label:'Water surface channels',size:[size/scale,size/scale,2],format:'rgba8unorm',mipLevelCount:levels,
     usage:usage.RENDER_ATTACHMENT|usage.TEXTURE_BINDING|usage.COPY_DST});
- const profiles=device.createBuffer({label:'River, lake and falling water',size:1024,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
- device.queue.writeBuffer(profiles,0,view,20,1024);
+ const profiles=active?.profiles||device.createBuffer({label:'River, lake and falling water',size:1024,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
  let offset=1044;
- const uploads=[];
- for(let index=0;index<count;index++){
-   const [layer,x,y,w,length]=Array.from({length:5},(_,i)=>raw.getUint32(offset+4*i,true));
-   offset+=20;
-   if(layer>1||x+w>size||y+w>size||offset+length>view.byteLength)throw Error('水材质纹理范围有误');
-   const contents=view.subarray(offset,offset+length);
-   uploads.push((async()=>{
-     const opts={premultiplyAlpha:'none',colorSpaceConversion:'none'};
-     // The alpha component contains water height and is never an opacity.
-     // The linear GPU pass below, not a canvas, builds the smaller mips.
-     const bmp=await createImageBitmap(new Blob([contents],{type:'image/webp'}),opts);
-     if(w!==bmp.width||w!==bmp.height)throw Error('水材质分辨率不匹配');
-     let source=bmp;
-     if(scale===2)source=await createImageBitmap(bmp,{...opts,resizeWidth:w/2,resizeHeight:w/2,resizeQuality:'low'});
-     device.queue.copyExternalImageToTexture({source},{texture:atlas,origin:[x/scale,y/scale,layer],premultipliedAlpha:false},[w/scale,w/scale]);
-     if(source!==bmp)source.close();
-     bmp.close();
-   })());
-   offset+=length;
- }
- await Promise.all(uploads);
- device.pushErrorScope('validation');
- const module=device.createShaderModule({code:`
- @group(0) @binding(0) var image:texture_2d<f32>;
- @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
-   return vec4f(vec2f(f32((i<<1u)&2u),f32(i&2u))*2.-1.,.0,1.);
- }
- @fragment fn fs(@builtin(position) p:vec4f)->@location(0) vec4f {
-   let a=vec2i(p.xy)*2;
-   return .25*(textureLoad(image,a,0)+textureLoad(image,a+vec2i(1,0),0)+textureLoad(image,a+vec2i(0,1),0)+textureLoad(image,a+1,0));
- }
- `});
- const pipeline=device.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'vs'},fragment:{module,entryPoint:'fs',targets:[{format:'rgba8unorm'}]}});
- const enc=device.createCommandEncoder();
- for(let i=0;i<2;i++){
-    const level=k=>atlas.createView({dimension:'2d',baseArrayLayer:i,arrayLayerCount:1,baseMipLevel:k,mipLevelCount:1});
-    for(let n=1;n<levels;n++){
-       const pass=enc.beginRenderPass({colorAttachments:[{view:level(n),loadOp:'clear',clearValue:[0,0,0,0],storeOp:'store'}]});
-       pass.setPipeline(pipeline);
-       pass.setBindGroup(0,device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:level(n-1)}]}));
-       pass.draw(3);pass.end();
-    }
- }
- device.queue.submit([enc.finish()]);
- const issue=await device.popErrorScope();
- if(issue)throw Error('水面材质编译失败。'+issue.message);
- return {atlas,profiles};
+ const uploads=[],sheets=[];
+ try{
+   for(let index=0;index<count;index++){
+     const [layer,x,y,w,length]=Array.from({length:5},(_,i)=>raw.getUint32(offset+4*i,true));
+     offset+=20;
+     if(layer>1||x+w>size||y+w>size||offset+length>view.byteLength)throw Error('水材质纹理范围有误');
+     const contents=view.subarray(offset,offset+length);
+     uploads.push((async()=>{
+       const opts={premultiplyAlpha:'none',colorSpaceConversion:'none'};
+       // The alpha component contains water height and is never an opacity.
+       // The linear GPU pass below, not a canvas, builds the smaller mips.
+       const bmp=await createImageBitmap(new Blob([contents],{type:'image/webp'}),opts);
+       const edge=w/scale;
+       if(bmp.width!==bmp.height||bmp.width>w||(!preview&&bmp.width!==w)){
+         bmp.close();throw Error('水材质分辨率不匹配');
+       }
+       let source=bmp;
+       if(edge!==bmp.width){
+         try{source=await createImageBitmap(bmp,{...opts,resizeWidth:edge,resizeHeight:edge,resizeQuality:'low'})}
+         finally{bmp.close()}
+       }
+       sheets.push({source,x:x/scale,y:y/scale,layer,edge});
+     })());
+     offset+=length;
+   }
+   // Decode every sheet before touching a live atlas. An incomplete
+   // upgrade leaves the current water and its material bindings intact.
+   const results=await Promise.allSettled(uploads);
+   const failed=results.find(v=>v.status==='rejected');
+   if(failed)throw failed.reason;
+   device.queue.writeBuffer(profiles,0,view,20,1024);
+   for(const {source,x,y,layer,edge} of sheets)
+     device.queue.copyExternalImageToTexture({source},{texture:atlas,origin:[x,y,layer],premultipliedAlpha:false},[edge,edge]);
+   device.pushErrorScope('validation');
+   const module=device.createShaderModule({code:`
+   @group(0) @binding(0) var image:texture_2d<f32>;
+   @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+     return vec4f(vec2f(f32((i<<1u)&2u),f32(i&2u))*2.-1.,.0,1.);
+   }
+   @fragment fn fs(@builtin(position) p:vec4f)->@location(0) vec4f {
+     let a=vec2i(p.xy)*2;
+     return .25*(textureLoad(image,a,0)+textureLoad(image,a+vec2i(1,0),0)+textureLoad(image,a+vec2i(0,1),0)+textureLoad(image,a+1,0));
+   }
+   `});
+   const pipeline=device.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'vs'},fragment:{module,entryPoint:'fs',targets:[{format:'rgba8unorm'}]}});
+   const enc=device.createCommandEncoder();
+   for(let i=0;i<2;i++){
+      const level=k=>atlas.createView({dimension:'2d',baseArrayLayer:i,arrayLayerCount:1,baseMipLevel:k,mipLevelCount:1});
+      for(let n=1;n<levels;n++){
+         const pass=enc.beginRenderPass({colorAttachments:[{view:level(n),loadOp:'clear',clearValue:[0,0,0,0],storeOp:'store'}]});
+         pass.setPipeline(pipeline);
+         pass.setBindGroup(0,device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:level(n-1)}]}));
+         pass.draw(3);pass.end();
+      }
+   }
+   device.queue.submit([enc.finish()]);
+   const issue=await device.popErrorScope();
+   if(issue)throw Error('水面材质编译失败。'+issue.message);
+   return {atlas,profiles,preview,count};
+ }catch(e){
+    await Promise.allSettled(uploads);
+    if(!active){atlas.destroy();profiles.destroy()}
+    throw e;
+ }finally{for(const {source} of sheets)source.close()}
 }
 const channelShader=/* wgsl */ `// Material profile scalars are in local water-space metres and seconds.
 // River and lake share the sampled maps, not their optical properties.

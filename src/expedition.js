@@ -235,6 +235,13 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
       })();
       await jobs[page];
     },
+    async upgradeWater(payload){
+      if(api.material.preview){
+        const next=await materialLayers(await graphics(),payload,api.material);
+        // All views reference this same atlas and profile buffer.
+        api.material.preview=next.preview;
+      }
+    },
     mountFalls(nav){worlds.falls=createOuting(false,(x,y,z)=>valid(nav,x,y,z),emit)},
     mountLake(obstacles){worlds.lake=createOuting(true,(x,y,z,r)=>!obstacles.resolve({x,y,z},r,true),emit)},
     step(page,dt,base,aspect){

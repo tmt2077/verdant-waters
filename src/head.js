@@ -1,6 +1,7 @@
 // Native FLIP section field and incident momentum. +Y is up, +Z faces the pool.
 // The input is uncompressed RHF1. The paired RFL1 pond uses the same times.
 import {decodeFlip} from './flip.js';
+import {preview,fullFrame,curtainFilter} from './waterfall-preview.js';
 
 /**
  * sample(seconds,shape,flow,impact,particles=null,ids=null) reuses all buffers.
@@ -17,9 +18,9 @@ import {decodeFlip} from './flip.js';
  * channels by density (998 kg/m³ here) for momentum flux in Pa.
  */
 export function decodeHead(input){
-  const bytes=ArrayBuffer.isView(input)
+  let bytes=ArrayBuffer.isView(input)
     ?new Uint8Array(input.buffer,input.byteOffset,input.byteLength):new Uint8Array(input);
-  const b=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  let b=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   if(bytes.length<80||b.getUint32(0,false)!==0x52484631)throw Error('Expected an uncompressed RHF1 cache');
   const u=i=>b.getUint16(i,true),v=i=>b.getUint32(i,true),f=i=>b.getFloat32(i,true);
   const width=u(4),height=u(6),frames=u(8),fps=u(10),fade=u(12);
@@ -43,7 +44,23 @@ export function decodeHead(input){
   const ring=[];
   const ids=new Int32Array(4).fill(-1);
   const usage=new Uint32Array(4);
-  let clock=0;
+  let clock=0,revision=0;
+  let reconstruct=preview(bytes,2,3)?curtainFilter(width,height):null;
+  async function prepareUpgrade(input){
+    const next=fullFrame(bytes,input);
+    const values=new DataView(next.buffer,next.byteOffset,next.length);
+    const commit=await drops.prepareUpgrade(next.subarray(dropsAt));
+    return ()=>{
+      commit();bytes=next;b=values;reconstruct=null;
+      revision++;ids.fill(-1);usage.fill(0);
+    };
+  }
+  function dispose(){bytes=b=reconstruct=null;drops.dispose();ring.length=0}
+  function packed(n){
+    const at=gridAt+n*frameBytes;
+    const data=bytes.subarray(at,at+frameBytes);
+    return reconstruct?reconstruct(data):data;
+  }
   function key(n){
     let at=0;
     for(let j=0;j<4;j++){
@@ -52,15 +69,16 @@ export function decodeHead(input){
     }
     ids[at]=n;usage[at]=++clock;
     const dst=ring[at]||=new Float32Array(line);
-    for(let i=0,p=gridAt+12*count*n;i<line;i+=8,p+=12){
-      dst[i]=b.getUint16(p,true)/16384-18.5;
-      dst[i+1]=b.getUint16(p+2,true)/16384-18.5;
-      dst[i+2]=b.getUint16(p+4,true)/65535;
-      dst[i+3]=bytes[p+6]/255;
-      dst[i+4]=b.getInt8(p+7)/42;
-      dst[i+5]=b.getInt16(p+8,true)/2048;
-      dst[i+6]=b.getInt8(p+10)/42;
-      dst[i+7]=bytes[p+11]/255;
+    const frame=packed(n),source=new DataView(frame.buffer,frame.byteOffset,frame.byteLength);
+    for(let i=0,p=0;i<line;i+=8,p+=12){
+      dst[i]=source.getUint16(p,true)/16384-18.5;
+      dst[i+1]=source.getUint16(p+2,true)/16384-18.5;
+      dst[i+2]=source.getUint16(p+4,true)/65535;
+      dst[i+3]=frame[p+6]/255;
+      dst[i+4]=source.getInt8(p+7)/42;
+      dst[i+5]=source.getInt16(p+8,true)/2048;
+      dst[i+6]=source.getInt8(p+10)/42;
+      dst[i+7]=frame[p+11]/255;
     }
     return dst;
   }
@@ -157,14 +175,15 @@ export function decodeHead(input){
   const frameBytes=count*12,sectionBytes=32+4*frameBytes;
   function sectionStream(write){
     const resident=new Int32Array(4).fill(-1);
+    let version=revision;
     const header=new Float32Array([0,0,0,0,dx,dy,1/fps,yMin]);
     function load(slot,n){
       if(resident[slot]===n)return;
-      const at=gridAt+n*frameBytes;
-      write(32+slot*frameBytes,bytes.subarray(at,at+frameBytes));
+      write(32+slot*frameBytes,packed(n));
       resident[slot]=n;
     }
     return seconds=>{
+      if(version!==revision){resident.fill(-1);version=revision}
       if(!Number.isFinite(seconds))throw TypeError('Expected seconds');
       const time=((seconds*fps)%period+period)%period;
       const frame=Math.floor(time),a=Math.min(1,time/fade),w=a*a*(3-2*a);
@@ -178,5 +197,5 @@ export function decodeHead(input){
   }
   return {sectionBytes,sectionStream,width,height,xMin,yMin,xMax:xMin+width*dx,yMax:yMin+height*dy,dx,dy,
     impactWidth,impactHeight,impactXMin,impactZMin,impactDX,impactDZ,particleSeparation,
-    sourceStart,frames,fps,duration,overlap:fade/fps,maxParticles,sample};
+    sourceStart,frames,fps,duration,overlap:fade/fps,maxParticles,sample,prepareUpgrade,dispose};
 }

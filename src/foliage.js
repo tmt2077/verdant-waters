@@ -110,7 +110,7 @@ const radius={
   Shrub:85,Brush:74,Birdnest:74,Frond:66,Liana:87,
   RibbonGrass:52,Pondweed:56,Arum:63,Vine:78
 };
-export function branchRanges(name,level,read,lod=0){
+export function* branchRanges(name,level,read,lod=0){
   const dims=lod?[2,2,2]:partitions[name];
   if(!dims||level.i[1]<(level.small?2:4)*3*1500)return;
   const vb=read(level.v),ib=read(level.i);
@@ -118,13 +118,17 @@ export function branchRanges(name,level,read,lod=0){
   const Type=level.small?Uint16Array:Uint32Array;
   const faces=new Type(ib.buffer,ib.byteOffset,ib.length/Type.BYTES_PER_ELEMENT);
   const sourceLo=[Infinity,Infinity,Infinity],sourceHi=[-Infinity,-Infinity,-Infinity];
-  for(let i=0;i<p.length;i+=5)for(let j=0;j<3;j++){
-    sourceLo[j]=min(sourceLo[j],p[i+j]);sourceHi[j]=max(sourceHi[j],p[i+j]);
+  for(let i=0;i<p.length;i+=5){
+    if((i&2047)===0)yield;
+    for(let j=0;j<3;j++){
+      sourceLo[j]=min(sourceLo[j],p[i+j]);sourceHi[j]=max(sourceHi[j],p[i+j]);
+    }
   }
   const [nx,ny,nz]=dims,n=nx*ny*nz,which=new Uint8Array(faces.length/3),count=new Uint32Array(n);
   const lo=new Float32Array(n*3).fill(Infinity),hi=new Float32Array(n*3).fill(-Infinity);
   const size=dims.map((d,j)=>d/(3*max(1e-5,sourceHi[j]-sourceLo[j])));
   for(let i=0;i<faces.length;i+=3){
+    if((i&1023)===0)yield;
     const a=faces[i]*5,b=faces[i+1]*5,c=faces[i+2]*5;
     const x=min(nx-1,max(0,((p[a]+p[b]+p[c]-3*sourceLo[0])*size[0])|0));
     const y=min(ny-1,max(0,((p[a+1]+p[b+1]+p[c+1]-3*sourceLo[1])*size[1])|0));
@@ -150,17 +154,19 @@ export function branchRanges(name,level,read,lod=0){
   }
   const reordered=new Type(faces.length);
   for(let i=0;i<faces.length;i+=3){
+    if((i&1023)===0)yield;
     const id=which[i/3],j=start[id];start[id]+=3;
     reordered[j]=faces[i];reordered[j+1]=faces[i+1];reordered[j+2]=faces[i+2];
   }
   return {ranges,indices:reordered};
 }
 
-function bounds(model,read){
+function* bounds(model,read){
   const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
   for(const part of model.parts)for(const l of part.levels){
     const bytes=read(l.v),v=new Float32Array(bytes.buffer,bytes.byteOffset,bytes.length/4);
     for(let j=0;j<v.length;j+=5){
+      if((j&4095)===0)yield;
       lo[0]=min(lo[0],v[j]);lo[1]=min(lo[1],v[j+1]);lo[2]=min(lo[2],v[j+2]);
       hi[0]=max(hi[0],v[j]);hi[1]=max(hi[1],v[j+1]);hi[2]=max(hi[2],v[j+2]);
     }
@@ -198,8 +204,10 @@ function uploaded(device,array,usage){
   b.unmap();return b;
 }
 
-export function foliageVisibility(device,source,models,read){
-  const B=GPUBufferUsage,stage=GPUShaderStage.COMPUTE;
+const visibilityPrograms=new WeakMap();
+function visibilityProgram(device){
+  if(visibilityPrograms.has(device))return visibilityPrograms.get(device);
+  const stage=GPUShaderStage.COMPUTE;
   const module=device.createShaderModule({label:'Current foliage visibility',code:cullCode});
   const storage=(binding,type='storage')=>({binding,visibility:stage,buffer:{type}});
   const layout=device.createBindGroupLayout({entries:[
@@ -209,6 +217,12 @@ export function foliageVisibility(device,source,models,read){
   const pipeLayout=device.createPipelineLayout({bindGroupLayouts:[layout]});
   const init=entryPoint=>device.createComputePipeline({layout:pipeLayout,compute:{module,entryPoint}});
   const reduce=init('reduce'),compact=init('compact'),point=device.createSampler({});
+  const programs={reduce,compact,point,layout};
+  visibilityPrograms.set(device,programs);
+  return programs;
+}
+export function* foliageVisibility(device,source,models,read){
+  const B=GPUBufferUsage,{reduce,compact,point,layout}=visibilityProgram(device);
   const records=[],indirect=[],sets=[],list=[],opaque=[];
   let capacity=0,slots=0;
   for(let i=0;i<models.length;i++){
@@ -217,7 +231,7 @@ export function foliageVisibility(device,source,models,read){
       opaque.push(model);continue;
     }
     list.push(model);
-    const box=bounds(item,read);
+    const box=yield* bounds(item,read);
     const n=model.instances.length;
     const threshold=radius[model.name]||68;
     slots=max(slots,n);
@@ -228,11 +242,7 @@ export function foliageVisibility(device,source,models,read){
         indirect.push(part.count,0,part.first||0,0,0);
       }
       sets.push({name:model.name,lod,offset,parts});capacity+=n;
-      for(const inst of model.instances){
-        const {center,extent}=worldBox(inst,local,item),m=inst.m;
-        records.push(m[0],m[1],m[2],extent[0],m[3],m[4],m[5],extent[1],m[6],m[7],m[8],extent[2],
-          m[9],m[10],m[11],threshold,...center,threshold*1.14,...inst.center,inst.r,first,parts.length,offset,model.hasLod?1+lod:0);
-      }
+      records.push({model,item,local,threshold,first,offset,count:parts.length,level:model.hasLod?1+lod:0});
     };
     for(let lod=0;lod<=(model.hasLod?1:0);lod++){
       const whole=[];
@@ -245,8 +255,25 @@ export function foliageVisibility(device,source,models,read){
       if(whole.length)addRange(whole,box,lod);
     }
   }
-  const raw=new Float32Array(records),id=new Uint32Array(raw.buffer);
-  for(let i=24;i<raw.length;i+=28)for(let j=0;j<4;j++)id[i+j]=raw[i+j];
+  // Allocate the exact candidate table once. Its integer lanes share the
+  // Float32Array so no multi-megabyte JS number array survives an upgrade.
+  const raw=new Float32Array(capacity*28),id=new Uint32Array(raw.buffer);
+  let at=0;
+  for(const {model,item,local,threshold,first,offset,count,level} of records){
+    for(const inst of model.instances){
+      if((at&2047)===0)yield;
+      const {center,extent}=worldBox(inst,local,item),m=inst.m;
+      for(let j=0;j<3;j++){
+        raw[at+j]=m[j];raw[at+j+4]=m[j+3];raw[at+j+8]=m[j+6];raw[at+j+12]=m[j+9];
+        raw[at+j+16]=center[j];raw[at+j+20]=inst.center[j];
+      }
+      raw[at+3]=extent[0];raw[at+7]=extent[1];raw[at+11]=extent[2];raw[at+15]=threshold;
+      raw[at+19]=threshold*1.14;raw[at+23]=inst.r;
+      id[at+24]=first;id[at+25]=count;id[at+26]=offset;id[at+27]=level;
+      at+=28;
+    }
+  }
+  yield;
   const candidates=uploaded(device,raw,B.STORAGE);
   const original=uploaded(device,new Uint32Array(indirect),B.COPY_SRC);
   const matrices=device.createBuffer({size:capacity*48,usage:B.STORAGE|B.VERTEX});
@@ -273,7 +300,7 @@ export function foliageVisibility(device,source,models,read){
     enc.copyBufferToBuffer(original,0,calls,0,calls.size);
     const pass=enc.beginComputePass({label:'Opaque depth and foliage'});
     pass.setBindGroup(0,group);pass.setPipeline(reduce);pass.dispatchWorkgroups(w,h);
-    pass.setPipeline(compact);pass.dispatchWorkgroups(Math.ceil(raw.length/28/64));pass.end();
+    pass.setPipeline(compact);pass.dispatchWorkgroups(Math.ceil(capacity/64));pass.end();
   }
   const bundles=new Map();
   function draw(pass,pipeline,state,formats,variants){
@@ -305,7 +332,7 @@ export function foliageVisibility(device,source,models,read){
   }
   function destroy(){
     for(const view of passes.values()){view.levels.destroy();view.uniform.destroy();view.history.destroy()}
-    passes.clear();candidates.destroy();original.destroy();calls.destroy();matrices.destroy();
+    passes.clear();bundles.clear();candidates.destroy();original.destroy();calls.destroy();matrices.destroy();
   }
   return {prepare,draw,destroy,opaque,list,slots,calls,sets};
 }

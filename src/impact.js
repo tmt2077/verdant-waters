@@ -5,6 +5,7 @@ import {decodeRoll} from './roll.js';
 import {decodeHead} from './head.js';
 import {decodeIntake} from './intake.js';
 import {splashEmitter} from './aerosol.js';
+import {preview} from './waterfall-preview.js';
 export function blankWaterfall(device){
   const B=GPUBufferUsage,T=GPUTextureUsage;
   const zero=device.createTexture({size:[1,1],format:'rgba16float',usage:T.TEXTURE_BINDING});
@@ -12,10 +13,10 @@ export function blankWaterfall(device){
   const blank=device.createBuffer({size:1600,usage:B.UNIFORM|B.STORAGE});
   return {grid:zero,normal:zero,strike:zero,column,events:blank,params:blank,particles:blank,sheets:blank,seeds:blank,packets:blank,rise:blank,rect:new Float32Array(4),
     layers:zero,mass:zero,amount:0,ready:false,cols:0,rows:0,
-    destroy(){zero.destroy();column.destroy();blank.destroy()}};
+    upgrade:async()=>false,destroy(){zero.destroy();column.destroy();blank.destroy()}};
 }
 async function inflate(b){
- const raw=new Uint8Array(b);
+ const raw=ArrayBuffer.isView(b)?new Uint8Array(b.buffer,b.byteOffset,b.byteLength):new Uint8Array(b);
  if(raw[0]!==31||raw[1]!==139)return raw;
  return new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 }
@@ -79,7 +80,9 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
     {buffer:params},{buffer:values},grid.createView(),normal.createView(),{buffer:upperData},column.createView(),{buffer:loads},strike.createView(),{buffer:rise}
   ].map((resource,binding)=>({binding,resource}))});
   const splat=skinSurface(device,mobile,particles,params,sequence,rise);
-  let closed=false;
+  let closed=false,loading;
+  let complete=!preview(ArrayBuffer.isView(content)?content:new Uint8Array(content),2,2)
+    &&!preview(ArrayBuffer.isView(source)?source:new Uint8Array(source),2,3);
   const issue=await device.popErrorScope();
   if(issue){destroy();throw Error('瀑布流场编译失败。'+issue.message);}
   // The domain ends in a short open outflow, where reflected energy
@@ -118,6 +121,25 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
     }
     return 0;
   }
+  // Both versions share the exact clock, grid, trajectory index and event
+  // sidecar. Change only the decoder views in one task between submissions.
+  // This leaves the live jet, particles, emitters and all bind groups intact.
+  async function promote(plunge,curtain){
+    if(!plunge||!curtain)throw Error('需要完整的潭面和水帘数据');
+    const [a,b]=await Promise.all([inflate(plunge),inflate(curtain)]);
+    if(closed)return false;
+    const [commitPool,commitHead]=await Promise.all([pool.prepareUpgrade(a),head.prepareUpgrade(b)]);
+    if(closed)return false;
+    commitPool();commitHead();visible=-1;complete=true;
+    return true;
+  }
+  function upgrade(plunge,curtain){
+    if(closed||complete)return Promise.resolve(!closed);
+    return loading??=promote(plunge,curtain).catch(error=>{
+      if(closed)return false;
+      throw error;
+    }).finally(()=>{loading=null});
+  }
   // Release the private buffers only after the owner has switched all views.
   function destroy(){
     if(closed)return;
@@ -125,7 +147,7 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
     for(const resource of [grid,normal,column,strike,rise,values,particles,seeds,
       events,upperData,loads,params,fronts.buffer,emitter.buffer,mesh.buffer,
       inlet.mesh.buffer,inlet.field])resource.destroy();
-    splat.destroy();
+    splat.destroy();pool.dispose();head.dispose();
   }
   function update(enc,cam,t){
     if(closed)return;
@@ -185,7 +207,7 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
     sample.dispatchWorkgroups(Math.ceil(Math.max(width,head.width)/8),Math.ceil(Math.max(height,head.height)/8));sample.end();
     if(data[10])splat.render(enc,bottom,cam);
   }
-  return {update,destroy,heightAt,inlet,grid,normal,column,strike,params,particles,roll,rise,mesh,sheets:fronts.buffer,seeds,events,packets:emitter.buffer,rect,ready:true,
+  return {update,upgrade,destroy,heightAt,inlet,grid,normal,column,strike,params,particles,roll,rise,mesh,sheets:fronts.buffer,seeds,events,packets:emitter.buffer,rect,ready:true,
     cols:(width-1)*mesh.n,rows:(height-1)*mesh.n,layers:splat.layers,mass:splat.mass,sequence,emitter,head,
     get amount(){return amount},get window(){return data.slice(12)},get bottom(){return bottom},
     get status(){return {time,crest,duration:sequence.duration,amount,bottom,jet:amount-bottom,...emitter.info}}};

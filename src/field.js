@@ -2,6 +2,8 @@
 import {createSunPool} from './sun-pool.js';
 import * as M from './mat4.js';
 import {foliageVisibility,branchRanges} from './foliage.js';
+import {texturePool} from './material-mips.js';
+import {readGeometry,geometryCache,geometryUpgrade,meshBuffers,immediate,verifyPlacement} from './geometry.js';
 import {forest} from './forest.js';
 import {lens} from './lens.js';
 import {createWater,prepareWater} from './water.js';
@@ -57,20 +59,25 @@ function bitmapFactory(d,textureLimit){
   const module=d.createShaderModule({code});
   const sampler=d.createSampler({minFilter:'linear',magFilter:'linear'});
   const mips=new Map();
-  return async (bytes,srgb=true)=>{
+  return async (bytes,srgb=true,meta=null,destination=null)=>{
     const options={premultiplyAlpha:'none',colorSpaceConversion:'none'};
     let bmp=await createImageBitmap(new Blob([bytes],{type:'image/webp'}),options);
-    const factor=textureLimit/Math.max(bmp.width,bmp.height);
-    if(factor<1){
+    const w=meta?.width??bmp.width,h=meta?.height??bmp.height;
+    const factor=Math.min(1,textureLimit/Math.max(w,h));
+    const width=Math.ceil(w*factor),height=Math.ceil(h*factor);
+    if(width!==bmp.width||height!==bmp.height){
       const original=bmp;
-      bmp=await createImageBitmap(original,{...options,resizeWidth:Math.ceil(original.width*factor),resizeHeight:Math.ceil(original.height*factor),resizeQuality:'high'});
-      original.close();
+      try{bmp=await createImageBitmap(original,{...options,resizeWidth:width,resizeHeight:height,resizeQuality:meta?'low':'high'})}
+      finally{original.close()}
     }
     const size=[bmp.width,bmp.height],format=srgb?'rgba8unorm-srgb':'rgba8unorm';
     const mipLevelCount=Math.floor(Math.log2(Math.max(...size)))+1;
     if(!mips.has(format))mips.set(format,d.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'vs'},fragment:{module,entryPoint:'fs',targets:[{format}]}}));
     const pipeline=mips.get(format);
-    const texture=d.createTexture({format,size,mipLevelCount,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
+    if(destination&&(destination.width!==width||destination.height!==height||destination.format!==format)){
+      bmp.close();throw Error('材质级别不匹配');
+    }
+    const texture=destination||d.createTexture({format,size,mipLevelCount,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
     d.queue.copyExternalImageToTexture({source:bmp},{texture},size);bmp.close();
     const enc=d.createCommandEncoder();
     const view=i=>texture.createView({baseMipLevel:i,mipLevelCount:1});
@@ -98,22 +105,12 @@ async function allocate(){
   const mobile=matchMedia('(pointer:coarse)').matches||navigator.deviceMemory<=4;
   const textureLimit=mobile?(navigator.deviceMemory<=4?640:768):Infinity;
   const decode=bitmapFactory(device,textureLimit);
-  const textures=new Map(),buffers=new Map();
-  function image(bytes,srgb=true,archive='shading'){
-    const key=[archive,bytes.byteOffset,bytes.byteLength,+srgb].join('/');
-    if(!textures.has(key))textures.set(key,decode(bytes,srgb));
-    return textures.get(key);
-  }
-  function geometry(bytes,usage,sorted){
-    const key=[usage,bytes.byteOffset,bytes.byteLength,sorted?1:0].join('/');
-    if(!buffers.has(key))buffers.set(key,put(device,sorted||bytes,usage));
-    return buffers.get(key);
-  }
+  const {image,upgradeMaps}=texturePool(decode,mobile);
   const side=mobile?2048:4096;
   const shadowMap=device.createTexture({label:'Active sun depth',size:[side,side],format:Z,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
   const activeSide=mobile?768:1536;
   const motionMap=device.createTexture({label:'Dynamic daylight',size:[activeSide,activeSide],format:Z,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
-  return {adapter,device,mobile,createSunPool,image,geometry,shadowMap,motionMap,movingVP:M.create(),shadowEnabled:false,sunOwner:null};
+  return {adapter,device,mobile,createSunPool,image,upgradeMaps,readGeometry,acquireGeometry:geometryCache(device),shadowMap,motionMap,movingVP:M.create(),shadowEnabled:false,sunOwner:null};
 }
 
 const fieldKernels=new WeakMap();
@@ -203,18 +200,18 @@ export function prepareField(){
 }
 export async function openField(canvas,read,progress=()=>{}){
   const shared=await graphics();
-  const {device,adapter,geometry,image}=shared;
+  const {device,adapter,image}=shared;
   const fmt=navigator.gpu.getPreferredCanvasFormat(), ctx=canvas.getContext('webgpu');
   ctx.configure({device,format:fmt,alphaMode:'opaque'});
   const errors=[];
   device.addEventListener('uncapturederror',e=>{if(errors.length<4)console.error('GPU',e.error.message);errors.push(e.error.message)});
   progress(.06);
   const [programs,geo,shading,ambient]=await Promise.all([
-    fieldPrograms(device,shared.mobile),read('geometry').then(zipOpen),read('shading'),read('skylight').then(zipOpen)
+    fieldPrograms(device,shared.mobile),read('geometry').then(shared.readGeometry),read('shading'),read('skylight').then(zipOpen)
   ]);
   const {bind,globalLayout,sunLayout,matLayout,postLayout,rockDepth,leafDepth,ground,sampledGround,sampledSky,shadow,atmosphere,grade}=programs;
   device.pushErrorScope('validation');
-  const [level,g]=header(geo);
+  const {root:level,read:g}=geo;
   const fluid=window.waterPlay?.fluid.falls;
   const water=await createWater(device,level.plume,fluid,shared);
   const reeds=reedFlow(device,fluid);
@@ -249,14 +246,19 @@ export async function openField(canvas,read,progress=()=>{}){
     const props=put(device,new Float32Array([kind,kind===7?.007:kind===6?.024:.013,1,0]),GPUBufferUsage.UNIFORM);
     materials[key]={kind,bg:bind(matLayout,[ref.color.createView(),ref.normal.createView(),{buffer:props}])};
   }
-  const toGpu=(part,name)=>part.levels.map((l,lod)=>{
-    const cut=lod===0||/^(Oak|Crown|Trunk)$/.test(name)?branchRanges(name,l,g,lod):null;
-    return {ranges:cut?.ranges,
-    v:geometry(g(l.v),GPUBufferUsage.VERTEX),
-    i:geometry(g(l.i),GPUBufferUsage.INDEX,cut?.indices),count:l.i[1]/(l.small?2:4),format:l.small?'uint16':'uint32'
-  }});
+  function* uploadPart(archive,lease,name,part){
+    const levels=[];
+    for(let lod=0;lod<part.levels.length;lod++){
+      const l=part.levels[lod];
+      const cut=lod===0||/^(Oak|Crown|Trunk)$/.test(name)
+        ?yield* branchRanges(name,l,archive.read,lod):null;
+      levels.push(yield* meshBuffers(lease,archive,l,cut,lod));
+    }
+    return levels;
+  }
+  const initial=shared.acquireGeometry();
   let maxCount=0;
-  const objects=level.models.map(o=>{
+  let objects=level.models.map(o=>{
     const data=g(o.instances);
     const raw=new Float32Array(data.buffer,data.byteOffset,data.length/4);
     const instances=[];
@@ -268,11 +270,35 @@ export async function openField(canvas,read,progress=()=>{}){
       instances.push({m,center,r:s*o.radius});
     }
     maxCount+=instances.length;
-    const parts=o.parts.map(part=>({mat:materials[part.mat].bg,kind:materials[part.mat].kind,levels:toGpu(part,o.name)}));
+    const parts=o.parts.map(part=>({mat:materials[part.mat].bg,kind:materials[part.mat].kind,levels:immediate(uploadPart(geo,initial,o.name,part))}));
     return {name:o.name,instances,parts,bins:[[],[]],hasLod:parts.some(p=>p.levels.length>1)};
   });
-  const foliage=foliageVisibility(device,level.models,objects,g);
-  const details=window.waterPlay?.terrain?.area(objects,'falls');
+  let foliage=immediate(foliageVisibility(device,level.models,objects,g));
+  let details=window.waterPlay?.terrain?.area(objects,'falls');
+  const stream=geometryUpgrade(shared,initial,geo,null,stage);
+  function* stage(lease,archive){
+    const next=[];
+    for(let i=0;i<objects.length;i++){
+      const model=objects[i],source=archive.root.models[i],parts=[];
+      verifyPlacement(model.instances,archive.read(source.instances));
+      for(let j=0;j<source.parts.length;j++){
+        const levels=yield* uploadPart(archive,lease,source.name,source.parts[j]);
+        parts.push({...model.parts[j],levels});
+      }
+      next.push({...model,parts,hasLod:parts.some(p=>p.levels.length>1)});
+    }
+    const replacement=yield* foliageVisibility(device,archive.root.models,next,archive.read);
+    return ()=>{
+      let terrain;
+      try{terrain=window.waterPlay?.terrain?.area(next,'falls')}
+      catch(error){replacement.destroy();throw error}
+      const old=foliage,previous=details;
+      objects=next;foliage=replacement;details=terrain;
+      for(const state of [main,reflection,sunlight,radiance])state.pending=null;
+      shadowDirty=true;lastCamera=null;previousTime=-1;
+      old.destroy();previous?.dispose();
+    };
+  }
   const rt=(w,h,format=HDR,extra=0)=>device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING|extra});
   const sunMap=shared.shadowMap;
   const moss=materials.Understory;
@@ -479,5 +505,9 @@ export async function openField(canvas,read,progress=()=>{}){
   const err=await device.popErrorScope();
   if(err)throw Error(err.message);
   progress(.94);
-  return {draw,resize,device,adapter,params,configureSun,errors,get stats(){return stats},destroy(){foliage.destroy();details?.dispose();reeds.free();water.destroy();ctx.unconfigure()}};
+  return {draw,resize,device,adapter,params,configureSun,errors,upgradeGeometry:stream.upgradeGeometry,
+    get stats(){return stats},destroy(){
+      if(!stream.dispose())return;
+      foliage.destroy();details?.dispose();reeds.free();water.destroy();ctx.unconfigure();
+    }};
 }

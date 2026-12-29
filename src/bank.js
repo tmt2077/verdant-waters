@@ -14,17 +14,36 @@ export function keyReady(){
   secret=crypto.subtle.importKey('raw',bytes,'AES-GCM',false,['decrypt']);
   return true;
 }
+// Reserve transfer slots for a newly selected view or a player action.
+// Full archives and optional scan detail can never block all foreground work.
+const maxBackground=modest||matchMedia('(pointer:coarse)').matches?3:5;
+let filling=0;
 function run(){
   while(capacity&&queue.length){
-    capacity--;
-    const {resolve,reject,job}=queue.shift();
-    job().then(resolve,reject).finally(()=>{capacity++;run()});
+    const q=queue[0];
+    if(q.priority>1&&filling>=maxBackground)break;
+    queue.shift();capacity--;
+    const background=q.priority>1;
+    if(background)filling++;
+    q.job().then(q.resolve,q.reject).finally(()=>{
+      capacity++;if(background)filling--;run();
+    });
   }
 }
-const schedule=(job,urgent)=>new Promise((resolve,reject)=>{
-  queue[urgent?'unshift':'push']({resolve,reject,job});
-  run();
+function order(){queue.sort((a,b)=>a.priority-b.priority);run()}
+const schedule=(job,name,priority)=>new Promise((resolve,reject)=>{
+  queue.push({resolve,reject,job,name,priority});order();
 });
+// Cache availability is only a routing hint. chunk() always authenticates
+// both disk and network bytes before a renderer can see them.
+export async function resident(names){
+  const files=new Set();
+  try{
+    const cache=await store;
+    if(cache)for(const req of await cache.keys())files.add(req.url);
+  }catch{}
+  return new Set(names.filter(k=>catalog[k]?.every(([file])=>files.has(new URL(root+file,location.href).href))));
+}
 const consume=(data,id)=>secret.then(key=>crypto.subtle.decrypt({name:'AES-GCM',iv:data.slice(0,12),additionalData:new TextEncoder().encode(id)},key,data.slice(12)));
 async function chunk(name,idx,track){
   const [file,n]=catalog[name][idx],url=root+file,id=name+'/'+idx;
@@ -81,10 +100,10 @@ async function chunk(name,idx,track){
   }
 }
 export const sizes=names=>names.reduce((n,name)=>n+catalog[name].reduce((s,x)=>s+x[1],0),0);
-function assemble(name,progress){
+function assemble(name,progress,priority){
   if(!Object.hasOwn(catalog,name)||!secret)throw Error('缺少场景访问凭据。');
   const track=(id,n)=>{received.set(id,Math.max(received.get(id)||0,n));progress([...received].filter(([k])=>k.startsWith(name+'/')).reduce((s,a)=>s+a[1],0))};
-  return Promise.all(catalog[name].map((_,idx)=>schedule(()=>chunk(name,idx,track),['cover','mistCover'].includes(name)))).then(pieces=>{
+  return Promise.all(catalog[name].map((_,idx)=>schedule(()=>chunk(name,idx,track),name,priority))).then(pieces=>{
     if(pieces.length===1)return pieces[0];
     const out=new Uint8Array(pieces.reduce((s,b)=>s+b.byteLength,0));let offset=0;
     for(const b of pieces){out.set(new Uint8Array(b),offset);offset+=b.byteLength}
@@ -94,15 +113,20 @@ function assemble(name,progress){
 // Coalesce simultaneous requests when switching scenes during the first load.
 // Completed plaintext buffers are released to the renderer, never cached here.
 const pending=new Map();
-export function asset(name,progress=()=>{}){
+export function asset(name,progress=()=>{},priority=name.startsWith('detail_')?3:['cover','mistCover'].includes(name)?0:1){
   const other=pending.get(name);
   if(other){
+    if(priority<other.priority){
+      other.priority=priority;
+      for(const task of queue)if(task.name===name)task.priority=priority;
+      order();
+    }
     other.listeners.add(progress);
     return other.promise;
   }
   const listeners=new Set([progress]);
-  const promise=assemble(name,n=>{for(const f of listeners)f(n)}).finally(()=>pending.delete(name));
-  pending.set(name,{listeners,promise});
+  const promise=assemble(name,n=>{for(const f of listeners)f(n)},priority).finally(()=>pending.delete(name));
+  pending.set(name,{listeners,promise,priority});
   return promise;
 }
 // After a successful first frame remove superseded ranges only within this
