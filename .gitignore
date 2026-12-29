@@ -1,0 +1,5 @@
+node_modules/
+*.key
+*.private.*
+*.log
+src/lake-document.js
