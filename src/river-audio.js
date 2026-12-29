@@ -171,14 +171,22 @@ export function riverAudio({read,scene,world}){
     const v=beds.get(key);
     if(!v)return;
     if(key==='earCreek'||key==='earLake')volume*=shoreGain;
-    at(v.level.gain,volume,.246);at(v.pan.pan,pan,.133);
+    const wake=key==='earBow'||key==='earCreek'||key==='earLake';
+    if(wake&&volume===0&&v.level.gain.value<.0001){
+      v.level.gain.cancelScheduledValues(ctx.currentTime);v.level.gain.value=0;
+    }else at(v.level.gain,volume,wake?(volume>0?.118:.052):.246);
+    at(v.pan.pan,pan,.133);
     at(v.filter.frequency,cutFreq(hz),.181);
   }
   function mix(){
     const lake=mode==='lake',h=listener[1];
-    const run=world()?.wake;
-    const speed=run?clamp(Math.abs(run[3])/2.65):0;
-    const seated=world()?.aboard;
+    // These three recordings contain close splashes or water being displaced.
+    // The listener can stand still, turn, fish or look down from the boat
+    // without hearing a wake. Only real horizontal travel brings them in.
+    const voyage=world(),run=voyage?.wake;
+    const velocity=voyage?.aboard&&!voyage.fishing&&run?Math.abs(run[3]):0;
+    const speed=clamp(velocity/2.18);
+    const moving=gate((velocity-.105)/.59);
     const level=1/(1+Math.max(0,h-.21)*.54);
     const source=toSound(listener,[-1.51,1.05,-15.82]);
     const near=1/(1+(source.d/5.31)**1.73);
@@ -190,10 +198,10 @@ export function riverAudio({read,scene,world}){
       source.pan*(.53-.23*near),(.39+.61*aperture)*(2940+11900*near**.6));
     layer('earSpray',lake?0:(.018+.457*near**1.32)*aperture,
       source.pan*.64,(.33+.67*aperture)*(3660+13500*near**.47));
-    layer('earCreek',lake?0:(.161+.337*level)*(1-.66*near),
+    layer('earCreek',lake?0:moving*(.147+.264*level)*(1-.66*near),
       -.11*Math.sin(listener[3]+.32),6180+8170*level);
-    layer('earLake',lake ? .32+.27*level : 0,.076*Math.cos(listener[3]),7810+6490*level);
-    layer('earBow',seated ? .115+.371*speed : (lake ? .269 : .109)*level,.042,10500);
+    layer('earLake',lake ? moving*(.233+.201*level) : 0,.076*Math.cos(listener[3]),7810+6490*level);
+    layer('earBow',moving*(.064+.234*speed),.042,5350+5150*speed);
     layer('earTrees',lake ? .211 : .153*(1-.69*near),
       .132*Math.sin(listener[3]+1.7),10610+2610*clamp(h/3));
     layer('earDepth',depth*(lake ? .613 : .49+.261*near),0,3520-1720*clamp(-h/3.71));
