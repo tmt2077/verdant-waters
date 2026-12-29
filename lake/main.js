@@ -10,6 +10,8 @@ const stoneButton=params.get('stone')!=='0'&&(window===parent||params.get('stone
 let muted=params.get('muted')!=='0',hidden=params.get('ui')==='0',paused=false;
 let gpu,controls,obstacles,frame=0,last=0,pending,track,ring=0,shot=null,tourTime=-1;
 let hideTimer=0,scoreTimer=0,muteUntil=0,clickTimer=0,stickID=null,stickOrigin,firstPaint=true;
+let level=parent.waterQuality(),lastTouch=-Infinity;
+const mobile=matchMedia('(pointer:coarse)').matches||navigator.deviceMemory<=4;
 let scale=1,slow=0,fast=0,best=0,trailAt=0;
 try{best=Number(localStorage.getItem('mistLake.skips')||0)}catch{}
 function notify(type,details={}){
@@ -97,7 +99,9 @@ function reveal(){
   hideTimer=setTimeout(()=>hud.classList.remove('visible'),2800);
 }
 function setTour(value){
+  const changed=(tourTime>=0)!==!!value;
   tourTime=value?0:-1;
+  if(changed)notify('mistlake-tour',{touring:!!value});
   $('tour').setAttribute('aria-pressed',String(value));
   $('tour').setAttribute('aria-label',value?'结束漫游':'自动漫游');
   if(value){
@@ -109,6 +113,7 @@ function setTour(value){
   controls?.zero();request();
 }
 function reset(){
+  if(locked())document.exitPointerLock();
   setTour(false);stopInteraction();shot=null;
   Object.assign(state,origin,{time:0,activity:0,recent:0});
   state.hits.fill(0);state.pebble.fill(0);controls?.zero();
@@ -123,7 +128,13 @@ function report(e){
   $('status').querySelector('p').textContent=e.message||'WebGPU 启动失败';
   notify('mistlake-error',{message:String(e.message||e)});
 }
-const api={hideUI,mute,reset,pause,tour:setTour,key,skip,
+const api={
+  releaseFrame(){gpu?.resize(4,4)},
+  setQuality(value){
+    if(level===value)return;
+    level=value;scale=1;slow=fast=0;layout();
+  },
+  hideUI,mute,reset,pause,tour:setTour,key,skip,
   get muted(){return muted},get hidden(){return hidden},get touring(){return tourTime>=0},
   get camera(){return {...state,pebble:[...state.pebble],hits:[...state.hits]}},
   get info(){
@@ -136,7 +147,10 @@ window.mistLake=api;
 function layout(){
   const w=canvas.clientWidth,h=canvas.clientHeight;
   if(!(w>0&&h>0&&gpu))return;
-  const dpr=Math.min(devicePixelRatio,Math.sqrt(3250000/(w*h)),2.25)*scale;
+  const px=(mobile?[0,830000,1660000,2710000]:[0,990000,3250000,6200000])[level];
+  const dpr=Math.min(devicePixelRatio*[0,.86,1,1.52][level],Math.sqrt(px/(w*h)),2.25,5000/Math.max(w,h))*scale;
+  gpu.params.detail=[0,.67,1,1.38][level];
+  gpu.params.mirrorScale=[0,.55,.88,1][level];
   const f=gpu.anchor.vfov*Math.PI/360;
   state.vfov=Math.min(74,360/Math.PI*Math.atan(Math.tan(f)*Math.max(1,.75*h/w)));
   gpu.resize(Math.round(w*dpr),Math.round(h*dpr));
@@ -147,7 +161,7 @@ function begin(){
   request();
 }
 function request(){
-  if(!gpu||frame||paused||document.hidden||guide.open||firstPaint)return;
+  if(!gpu||frame||paused||document.hidden||guide.open||firstPaint||!canvas.clientWidth||!canvas.clientHeight)return;
   frame=requestAnimationFrame(tick);
 }
 function announce(line){
@@ -180,6 +194,16 @@ function charge(seconds){
 }
 function throwStone(x,y,press,automatic=false){
   if(!obstacles)return false;
+  if(state.y<-.055){
+    begin();
+    const [dx,dy,dz]=lookRay(x/canvas.clientWidth,y/canvas.clientHeight,state,canvas.clientWidth/canvas.clientHeight);
+    const t=clamp(dy>.025?(-.11-state.y)/dy:1.88,.19,1.94);
+    const px=state.x+dx*t,pz=state.z+dz*t;
+    const low=obstacles.floor(px,pz)+.085;
+    const py=Math.max(low,Math.min(-.15,state.y+dy*t-.06));
+    if(py<-.09){splash(px,pz,py,true);sound.plop(.35);return true}
+    return false;
+  }
   let point=hitPoint(x,y);
   if(!point&&automatic&&state.y>.015){
     for(const d of [5.8,4.12,2.6,1.2]){
@@ -237,8 +261,14 @@ function draw(){
   if(state.recent>0){
     for(let i=0;i<40;i+=4){
       const t=state.time-state.hits[i+2];
-      if(t>=0&&t<5.6&&state.hits[i+3]>0)ripples.push([state.hits[i],state.hits[i+1],t,state.hits[i+3]]);
+      if(t>=0&&t<5.6&&state.hits[i+3]!==0)ripples.push([state.hits[i],state.hits[i+1],t,state.hits[i+3]]);
     }
+  }
+  const dive=state.y<-.055;
+  if($('stone').classList.contains('submerged')!==dive){
+    $('stone').classList.toggle('submerged',dive);
+    $('action').textContent=dive?'吐泡泡':'打水漂';
+    $('stone').title=dive?'吐泡泡 (Enter)':'打水漂 (Enter)';
   }
   const eyeY=Math.sign(state.y||1)*Math.max(.013,Math.abs(state.y));
   gpu.draw([state.x,eyeY,state.z],state.yaw,state.pitch,state.time,state.vfov,{ripples,pebble:state.pebble});
@@ -315,6 +345,10 @@ for(const [id,sign] of [['rise',1],['sink',-1]]){
   });
 }
 canvas.addEventListener('pointerdown',e=>{
+  if(e.pointerType==='touch'){
+    lastTouch=performance.now();
+    if(locked())document.exitPointerLock();
+  }
   if(e.button!==0||paused||!controls)return;
   canvas.focus({preventScroll:true});
   if(e.pointerType==='touch'&&pad.hidden&&e.clientX<canvas.clientWidth*.36&&e.clientY>canvas.clientHeight*.69){
@@ -360,13 +394,20 @@ function release(e){
     }
     pending=null;
   }
-  if(pointers.size<2)track=null;
+  if(track&&pointers.size<2){
+    track=null;
+    if(pointers.size===1){
+      const [[id,{x,y}]]=pointers;
+      pending={id,x,y,t:performance.now(),dragged:true};
+    }
+  }else if(pointers.size===2)track=pair();
   $('charge').hidden=true;
 }
 for(const type of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(type,release);
 canvas.addEventListener('contextmenu',e=>e.preventDefault());
 canvas.addEventListener('dblclick',async e=>{
   if(e.button!==0||paused||!canvas.requestPointerLock)return;
+  if(e.sourceCapabilities?.firesTouchEvents??performance.now()-lastTouch<940)return;
   clearTimeout(clickTimer);begin();
   if(locked()){document.exitPointerLock();return}
   try{await canvas.requestPointerLock()}catch{announce('拖动鼠标也可环顾')}
@@ -423,6 +464,7 @@ window.addEventListener('keydown',e=>{
 window.addEventListener('keyup',e=>key(e.code,false));
 window.addEventListener('blur',stopInteraction);
 window.addEventListener('resize',layout);
+new ResizeObserver(layout).observe(canvas);
 document.addEventListener('visibilitychange',()=>{stopInteraction();last=0;sound.update();layout()});
 $('help').onclick=openGuide;
 $('reset').onclick=reset;

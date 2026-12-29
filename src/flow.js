@@ -3,8 +3,8 @@ export const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 export const home=[0,3.7,10,0,.0087,54];
 const route=[
   [0,...home],
-  [2.9,.53,3.12,7.7,-.027,-.004,55],
-  [6.2,-.046,1.58,4.92,.043,.056,59],
+  [2.9,.617,3.12,7.7,-.05,-.004,55],
+  [6.2,.367,1.58,4.92,-.025,.056,59],
   [9.4,.64,1.13,2.05,.018,.069,59],
   [11.94,.59,.51,-.64,-.08,.14,60],
   [15.7,-.48,.49,-4.25,-.089,.167,59],
@@ -45,6 +45,7 @@ export function navigation(onUser){
   let cam=[...home],goal=cam.slice(3),tour=-1,nav;
   function stop(){held.clear();v.fill(0);stick.fill(0)}
   function reset(){stop();tour=-1;cam=[...home];goal=cam.slice(3)}
+  function visit(){stop();tour=-1;cam=[-1.145,1.697,-9.48,0,.0087,54];goal=cam.slice(3)}
   function user(){
     if(tour>=0){tour=-1;goal=cam.slice(3);onUser()}
   }
@@ -95,5 +96,5 @@ export function navigation(onUser){
     if(v.some(x=>x))move(v[0]*dt,v[1]*dt,v[2]*dt);
     return cam;
   }
-  return {stop,key,play,rotate,zoom,reset,step,stick,user,set mask(data){nav=data},get camera(){return cam},get touring(){return tour>=0}};
+  return {stop,key,play,rotate,zoom,reset,visit,step,stick,user,set mask(data){nav=data},get camera(){return cam},get touring(){return tour>=0}};
 }

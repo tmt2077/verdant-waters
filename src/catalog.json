@@ -1,16 +1,16 @@
 {
   "geometry": [
     [
-      "ebcb310dfd94463068b9f366.bin",
+      "6ccc2e904d91b91438879057.bin",
       4194332
     ],
     [
-      "a1f5e9fac10fa0671bda8ffd.bin",
+      "2bf6af8942289aec1ae75c59.bin",
       4194332
     ],
     [
-      "9493735f2676081252fca137.bin",
-      609394
+      "e49a69e3ae4e2e7a9c703399.bin",
+      2575834
     ]
   ],
   "shading": [
@@ -37,24 +37,28 @@
   ],
   "skylight": [
     [
-      "5b4c84a2d3229801e426bcf7.bin",
-      2421087
+      "96ee537d1b1cd3391f9b9063.bin",
+      2430802
     ]
   ],
   "navigation": [
     [
-      "3a586b9a2e1b5ddee6fbab6f.bin",
-      64724
+      "e24af421152891463cc823e5.bin",
+      67986
     ]
   ],
   "lakeWorld": [
     [
-      "5be895191d4ad130ccf33485.bin",
+      "2d0d4d667997eafbc21ca3f2.bin",
       4194332
     ],
     [
-      "85c7676ff89f4fb5bde0c737.bin",
-      3999890
+      "7d80cef302ae22fa022c9d32.bin",
+      4194332
+    ],
+    [
+      "e237f30d2df9a2b16210f619.bin",
+      383665
     ]
   ],
   "lakeMaterials": [
@@ -65,8 +69,8 @@
   ],
   "cover": [
     [
-      "9a2f0717d0240e83ab28c6f5.bin",
-      82266
+      "20556dcff330a598e96c8f11.bin",
+      291977
     ]
   ]
 }

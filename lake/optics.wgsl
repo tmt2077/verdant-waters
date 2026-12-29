@@ -24,7 +24,7 @@ fn soften(uv:vec2f,px:vec2f)->vec3f{
   let gradient=smoothstep(.2,.73,(mx-mn)/(mx+.113));
   // Avoid sharp halos around foliage against the sky.
   let high=clamp(c-local,-c*.41,(vec3f(.038)+c)*.49);
-  return max(vec3f(0.),c+high*mix(.395,.074,gradient));
+  return max(vec3f(0.),c+high*mix(.368,-.017,gradient));
 }
 fn ambient(uv:vec2f,q:vec3f,n:vec3f,d:f32,seed:f32)->f32{
   var sum=0.;
@@ -58,10 +58,19 @@ fn ambient(uv:vec2f,q:vec3f,n:vec3f,d:f32,seed:f32)->f32{
   var bloom=vec3f(0.);
   for(var i=0;i<9;i++){
     let a=f32(i)*2.39996;
-    let tap=hdr(uv+px*(2.64+1.52*f32(i))*vec2f(cos(a),sin(a)));
+    let tap=hdr(uv+px*(2.61+1.53*f32(i))*vec2f(cos(a),sin(a)));
     bloom+=tap*smoothstep(.49,1.71,lum(tap));
   }
-  c+=min(bloom,vec3f(13.))*.0127;
+  c+=min(bloom,vec3f(13.))*.0134;
+  let aerial=smoothstep(20.,56.,d);
+  if(aerial>.001&&!water){
+    let offset=px*vec2f(1.16,.57);
+    let skew=vec2f(-offset.y,offset.x);
+    let blur=.25*(hdr(uv+offset)+hdr(uv-offset)+hdr(uv+skew)+hdr(uv-skew));
+    let l=lum(blur);
+    c=mix(c,blur,aerial*clamp(.26+l*.18,.21,.4));
+    c+=aerial*min(bloom,vec3f(3.69))*.0181;
+  }
   let vignette=1.-.135*dot((uv-.5)*1.46,(uv-.5)*1.46);
   c*=vignette*f.tune.x;
   c=curve(max((c-vec3f(.0026))*1.073,vec3f(0)));
@@ -85,5 +94,8 @@ fn ambient(uv:vec2f,q:vec3f,n:vec3f,d:f32,seed:f32)->f32{
       c=mix(c,history.rgb,weight);
     }
   }
-  return Output(vec4f(c+(j-.5)/255.,1.),vec4f(c,d));
+  // Photon noise stays small and is excluded from temporal feedback.
+  let noiseGain=(.0059+.0151*sqrt(sat(lum(c))))*(1.-.63*smoothstep(.76,.967,lum(c)));
+  let photon=hash(v.pos.xy+f.screen.w%61.)+j-1.;
+  return Output(vec4f(c+photon*noiseGain,1.),vec4f(c,d));
 }

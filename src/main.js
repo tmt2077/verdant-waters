@@ -1,17 +1,20 @@
-import {openField} from './field.js';
-import {asset,keyReady,sizes} from './bank.js';
+import {openField,graphics} from './field.js';
+import {asset,keyReady,sizes,trimCache} from './bank.js';
 import {navigation,clamp} from './flow.js';
 import {riverAudio} from './river-audio.js';
 import lakeMarkup from './lake-document.js';
 
 const $=id=>document.getElementById(id),body=document.body,stage=$('stage');
 const view=$('stream'),frame=$('lake'),guide=$('guide');
+window.waterGraphics=graphics;
 const walk=navigation(refresh),audio=riverAudio();
 let page='falls',field,lake,fallJob,lakeJob,revision=0,first=true;
 let ready=false,clean=false,muted=true,quality=2,time=7,raf=0,stamp=0,backlog=0;
 let idleTimer,fadeTimer,audioAt=0,showError=false,drag=null,locked=false;
-let pinch=null;
+let pinch=null,lastTouch=-Infinity,shiftTimer;
+window.waterQuality=()=>quality;
 const coarse=matchMedia('(pointer:coarse)').matches;
+const lightDevice=coarse||navigator.deviceMemory<=4;
 const sceneFiles={falls:['geometry','shading','skylight','navigation'],lake:['geometry','shading','lakeWorld','lakeMaterials']};
 const loads={falls:0,lake:0},amount={};
 const setIcon=(id,sym)=>$(id).querySelector('use').setAttribute('href','#i-'+sym);
@@ -66,7 +69,7 @@ function refresh(){
 function resize(){
   if(!field||page!=='falls')return;
   const w=Math.max(4,view.clientWidth),h=Math.max(4,view.clientHeight);
-  const px=[0,990000,coarse?1790000:3150000,coarse?3020000:7400000][quality];
+  const px=[0,990000,lightDevice?1660000:3150000,lightDevice?2710000:7400000][quality];
   const ratio=Math.min(devicePixelRatio*[0,.84,1.16,1.62][quality],Math.sqrt(px/(w*h)),5000/Math.max(w,h));
   field.params.detail=[0,.65,1,1.46][quality];
   field.params.mirrorScale=[0,.56,.83,1][quality];
@@ -100,7 +103,7 @@ function loop(now){
   }catch(e){error(e)}
 }
 function stop(){
-  drag=null;pinch=null;walk.stop();
+  clearTimeout(shiftTimer);drag=null;pinch=null;walk.stop();
   $('pad').firstElementChild.style.transform='';
   if(document.pointerLockElement===view)document.exitPointerLock();
 }
@@ -134,6 +137,7 @@ async function startLake(){
         if(!api)throw Error('湖景组件未能载入。');
         w.addEventListener('keydown',shortcut,true);
         w.addEventListener('keyup',keyup,true);
+        w.addEventListener('blur',()=>clearTimeout(shiftTimer));
         w.addEventListener('pointermove',reveal,{passive:true});
         w.addEventListener('pointerdown',e=>{reveal();allowTouch(e);setTimeout(refresh,0)},{passive:true});
         w.addEventListener('wheel',()=>setTimeout(refresh,0),{passive:true});
@@ -154,7 +158,11 @@ async function switchTo(dest){
   if(!keyReady())return error(Error('请使用带有访问码的完整审阅链接打开本页。'));
   first=false;const version=++revision;
   if(guide.open)guide.close();
-  ready=false;stop();silence();page=dest;body.dataset.ready='0';
+  ready=false;stop();silence();
+  // Discard only the hidden camera's working targets. Keep its view and controls.
+  if(dest==='lake'&&field)field.resize(4,4);
+  if(dest==='falls')lake?.releaseFrame();
+  page=dest;body.dataset.ready='0';
   const other=page==='lake',isNew=other?!lake:!field;
   if(!other&&!muted)audio.enable();
   body.dataset.scene=page;body.classList.remove('idle');
@@ -175,7 +183,7 @@ async function switchTo(dest){
     if(other)await startLake();else await startField();
     if(revision!==version)return;
     if(other){
-      lake.hideUI(true,!clean);lake.mute(muted);lake.pause(document.hidden);
+      lake.hideUI(true,!clean);lake.mute(muted);lake.setQuality(quality);lake.pause(document.hidden);
       frame.contentWindow.dispatchEvent(new Event('resize'));
     }else{
       resize();
@@ -184,12 +192,17 @@ async function switchTo(dest){
       if(field.errors.length)throw Error('WebGPU 绘制失败，请关闭占用显存的其他标签页后重试。');
     }
     if(revision!==version)return;
-    progress(page,1);loaded();focus();refresh();reveal();begin();
+    progress(page,1);loaded();focus();refresh();reveal();begin();void trimCache();
   }catch(e){if(revision===version)error(e)}
 }
 function reset(){
   stop();if(page==='falls')walk.reset();else lake?.reset();
   refresh();focus();reveal();
+}
+function visit(){
+  if(page!=='falls'||!ready)return;
+  if(guide.open)guide.close();
+  stop();walk.visit();refresh();focus();reveal();
 }
 function play(){
   stop();if(page==='falls')walk.play(!walk.touring);else lake?.tour(!lake.touring);
@@ -213,14 +226,14 @@ function help(){
   stop();if(page==='lake')lake?.pause(true);
   $('intro').textContent=page==='falls'?(coarse?'用左侧摇杆移动，右侧滑动环顾。点上下箭头升高或潜入水中。':'沿溪飞到瀑布前，潜入水下，再抬头看看树冠的倒影。'):'绕过湖心的倒木，潜入清水看树根和沉木。面朝湖面长按蓄力，松开打水漂。';
   $('look').textContent='按住拖动，双击锁定鼠标';
-  $('extra').textContent=page==='lake'?'打水漂':'拉近 / 拉远';
+  $('extra').textContent=page==='lake'?'打水漂 / 吐泡泡':'拉近 / 拉远';
   $('how').textContent=page==='lake'?'长按水面或 Enter':'鼠标滚轮';
   $('liftTitle').textContent='上升 / 下潜';
   if(coarse){
     $('look').textContent='单指拖动';
     $('moveTip').textContent='左下摇杆';
     $('liftTip').textContent='右下箭头';
-    $('how').textContent=page==='falls'?'双指缩放':'长按水面后松开';
+    $('how').textContent=page==='falls'?'双指缩放':'长按水面或点下方按钮';
     $('tourTip').textContent='左侧播放 / 顶部回转键';
     $('switchTip').textContent='左上场景名';
     $('audioTip').textContent='右上角按钮';
@@ -234,20 +247,22 @@ guide.querySelector('.close').onclick=()=>guide.close();
 $('toFalls').onclick=()=>switchTo('falls');$('toLake').onclick=()=>switchTo('lake');
 $('tour').onclick=play;$('audio').onclick=sound;$('home').onclick=reset;$('help').onclick=help;
 $('full').onclick=fullscreen;$('full').hidden=!document.fullscreenEnabled;
+$('cascade').onclick=visit;
 $('clean').onclick=()=>{guide.close();hide(true)};
 $('unhide').onclick=()=>hide(false);
 document.addEventListener('fullscreenchange',()=>{const on=!!document.fullscreenElement;setIcon('full',on?'exit':'full');label('full',on?'退出全屏':'全屏','F');resize()});
-for(const el of document.querySelectorAll('[data-q]'))el.onclick=()=>{quality=+el.dataset.q;resize();refresh()};
+for(const el of document.querySelectorAll('[data-q]'))el.onclick=()=>{quality=+el.dataset.q;if(page==='lake')lake?.setQuality(quality);else resize();refresh()};
 const moves=new Set(['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','ShiftLeft','ShiftRight','Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ControlLeft','ControlRight']);
 function shortcut(e){
   if(e.altKey||e.metaKey||e.ctrlKey&&!moves.has(e.code))return;
   if(e.target?.tagName==='BUTTON'&&['Space','Enter'].includes(e.code))return;
   if(guide.open){
-    if(e.code==='Slash'||e.code==='Escape'){guide.close();e.preventDefault()}return;
+    if(e.code==='Slash'||e.code==='Escape'){guide.close();e.preventDefault()}
+    if(e.code==='KeyG'&&page==='falls'){visit();e.preventDefault()}return;
   }
   const code=e.code;
   if(!ready&&!['Digit1','Digit2','KeyF'].includes(code)&&!(code==='KeyR'&&(page==='lake'?lake:field)))return;
-  const fn={Digit1:()=>switchTo('falls'),Digit2:()=>switchTo('lake'),KeyF:fullscreen,KeyM:sound,KeyR:reset,KeyP:play,KeyH:()=>hide(!clean),Slash:help}[code];
+  const fn={Digit1:()=>switchTo('falls'),Digit2:()=>switchTo('lake'),KeyF:fullscreen,KeyM:sound,KeyR:reset,KeyP:play,KeyG:page==='falls'?visit:null,KeyH:()=>hide(!clean),Slash:help}[code];
   if(fn){
     e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)fn();return;
   }
@@ -257,6 +272,19 @@ function shortcut(e){
     if(walk.touring&&page==='falls'||lake?.touring&&page==='lake')play();
     stop();reveal();e.preventDefault();e.stopImmediatePropagation();return;
   }
+  // Give the question-mark shortcut time to complete before beginning a dive.
+  if(code==='ShiftLeft'||code==='ShiftRight'){
+    e.preventDefault();e.stopImmediatePropagation();
+    if(!e.repeat){
+      clearTimeout(shiftTimer);
+      shiftTimer=setTimeout(()=>{
+        if(ready&&!guide.open&&!document.hidden){
+          if(page==='lake')lake?.key(code);else walk.key(code);
+        }
+      },94);
+    }
+    return;
+  }
   if(page==='lake'){
     if(e.view===window&&lake?.key(code,true,e.repeat))e.preventDefault();
     if(moves.has(code)||code==='Enter')setTimeout(refresh,0);
@@ -265,6 +293,7 @@ function shortcut(e){
   if(moves.has(code)){walk.key(code);e.preventDefault()}
 }
 function keyup(e){
+  if(e.code==='ShiftLeft'||e.code==='ShiftRight')clearTimeout(shiftTimer);
   walk.key(e.code,false);
   if(page==='lake'&&e.view===window)lake?.key(e.code,false);
 }
@@ -276,6 +305,7 @@ window.addEventListener('pointerdown',e=>{reveal();allowTouch(e)},{passive:true}
 window.addEventListener('hashchange',()=>location.reload());
 window.addEventListener('message',e=>{
   if(e.origin!==location.origin||e.source!==frame.contentWindow)return;
+  if(e.data?.type==='mistlake-tour'&&page==='lake')refresh();
   if(e.data?.type==='mistlake-error'&&page==='lake')error(Error(e.data.message));
 });
 document.addEventListener('visibilitychange',()=>{
@@ -285,6 +315,10 @@ document.addEventListener('visibilitychange',()=>{
 });
 view.oncontextmenu=e=>e.preventDefault();
 view.onpointerdown=e=>{
+  if(e.pointerType==='touch'){
+    lastTouch=performance.now();
+    if(locked)document.exitPointerLock();
+  }
   if(!ready||locked)return;
   if(drag){
     if(!pinch&&e.pointerType==='touch'){
@@ -298,6 +332,7 @@ view.onpointerdown=e=>{
 view.onpointermove=e=>{
   if(locked||!drag)return;
   if(pinch){
+    if(e.pointerId!==drag.id&&e.pointerId!==pinch.id)return;
     const p=e.pointerId===drag.id?drag:pinch;
     p.x=e.clientX;p.y=e.clientY;
     const d=Math.hypot(pinch.x-drag.x,pinch.y-drag.y);
@@ -312,8 +347,10 @@ view.onlostpointercapture=view.onpointerup=view.onpointercancel=e=>{
   if(e.pointerId===drag?.id){drag=pinch;pinch=null}
   if(e.pointerId===pinch?.id)pinch=null;
 };
-view.ondblclick=async()=>{if(ready&&!coarse)try{await view.requestPointerLock()}catch{}};
-document.addEventListener('pointerlockchange',()=>{locked=document.pointerLockElement===view;drag=null;if(!locked)reveal()});
+view.ondblclick=async e=>{
+  if(e.sourceCapabilities?.firesTouchEvents??performance.now()-lastTouch<940)return;
+  if(ready&&view.requestPointerLock)try{await view.requestPointerLock()}catch{}};
+document.addEventListener('pointerlockchange',()=>{locked=document.pointerLockElement===view;drag=null;pinch=null;if(!locked)reveal()});
 document.addEventListener('mousemove',e=>{if(locked)walk.rotate(e.movementX*.0021,e.movementY*.0021)});
 view.onwheel=e=>{e.preventDefault();walk.zoom(clamp(e.deltaY*.035,-7,7))};
 const pad=$('pad');
@@ -331,4 +368,6 @@ for(const [button,code] of [['rise','Space'],['sink','ShiftLeft']]){
 if(['localhost','127.0.0.1'].includes(location.hostname)){
   window.inspectWaters=()=>({ready,page,cam:[...walk.camera],errors:field?.errors.slice(0,3),scene:field?.stats,device:field?.adapter.info.architecture,touring:walk.touring,clean});
 }
-switchTo('falls');
+const startView=new URLSearchParams(location.search).get('view');
+if(startView==='cascade')walk.visit();
+switchTo(startView==='lake'?'lake':'falls');

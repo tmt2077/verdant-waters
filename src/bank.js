@@ -70,7 +70,7 @@ async function chunk(name,idx,track){
   });
   try{
     const {data,decoded}=await Promise.any([first,second]);
-    cache?.put(url,new Response(data)).catch(()=>{});
+    cache?.put(url,new Response(data,{headers:{'x-saved':String(Date.now())}})).catch(()=>{});
     track(id,n);return decoded;
   }catch(e){
     if(e.errors?.some(x=>x.name==='OperationError'))throw Error('审阅链接与场景不匹配，请重新打开完整链接。');
@@ -80,7 +80,7 @@ async function chunk(name,idx,track){
   }
 }
 export const sizes=names=>names.reduce((n,name)=>n+catalog[name].reduce((s,x)=>s+x[1],0),0);
-export function asset(name,progress=()=>{}){
+function assemble(name,progress){
   if(!Object.hasOwn(catalog,name)||!secret)throw Error('缺少场景访问凭据。');
   const track=(id,n)=>{received.set(id,Math.max(received.get(id)||0,n));progress([...received].filter(([k])=>k.startsWith(name+'/')).reduce((s,a)=>s+a[1],0))};
   return Promise.all(catalog[name].map((_,idx)=>schedule(()=>chunk(name,idx,track),['lakeWorld','lakeMaterials','cover'].includes(name)))).then(pieces=>{
@@ -89,4 +89,38 @@ export function asset(name,progress=()=>{}){
     for(const b of pieces){out.set(new Uint8Array(b),offset);offset+=b.byteLength}
     return out.buffer;
   });
+}
+// Coalesce simultaneous requests when switching scenes during the first load.
+// Completed plaintext buffers are released to the renderer, never cached here.
+const pending=new Map();
+export function asset(name,progress=()=>{}){
+  const other=pending.get(name);
+  if(other){
+    other.listeners.add(progress);
+    return other.promise;
+  }
+  const listeners=new Set([progress]);
+  const promise=assemble(name,n=>{for(const f of listeners)f(n)}).finally(()=>pending.delete(name));
+  pending.set(name,{listeners,promise});
+  return promise;
+}
+// After a successful first frame remove superseded ranges only within this
+// deployment. Recently cached files can still be used by other open tabs.
+let swept=false;
+export async function trimCache(){
+  const cache=await store;
+  if(swept||!cache)return;
+  swept=true;
+  const keep=new Set(Object.values(catalog).flat().map(([file])=>file));
+  const base=new URL(root,location.href).href;
+  const oldest=Date.now()-30*60*1000;
+  try{
+    for(const item of await cache.keys()){
+      if(!item.url.startsWith(base))continue;
+      const file=item.url.slice(base.length);
+      if(keep.has(file)||!/^[0-9a-f]{24}\.bin$/.test(file))continue;
+      const previous=await cache.match(item);
+      if(previous&&Number(previous.headers.get('x-saved'))<oldest)await cache.delete(item);
+    }
+  }catch{/* Cache storage is optional. */}
 }

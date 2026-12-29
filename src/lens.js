@@ -58,7 +58,10 @@ fn lightMist(eye:vec3f,ray:vec3f,d:f32,j:f32)->vec3f{
     let beam=exp(-dot(pow(abs(m-vec2f(-.69,-6.72)),vec2f(2.)),vec2f(8.91,.75)))+
              .8*exp(-dot(pow(abs(m-vec2f(1.44,-8.64)),vec2f(2.)),vec2f(3.73,.41)))+
              .57*exp(-dot(pow(abs(m-vec2f(.69,-8.04)),vec2f(2.)),vec2f(17.2,.75)));
+    let canopyLight=falloff((p-vec3f(1.3,2.781,-9.261))/vec3f(1.94,2.52,3.4));
+    let drifting=falloff((p-vec3f(-2.,3.67,-12.12))/vec3f(2.53,2.078,2.34));
     let v=.113+1.08*mist+cloud*.077+beam*1.31;
+    light+=step*vec3f(.00191,.00207,.00241)*(1.16*canopyLight+.292*drifting)*(.64+.36*sun);
     light+=step*vec3f(.0111,.01186,.00983)*(beam*mist)*smoothstep(.36,7.36,p.y);
     light+=step*(sun*dir*v+haze*(mist*1.41+cloud*.63))*smoothstep(.2,5.7,r);
   }

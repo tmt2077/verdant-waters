@@ -92,3 +92,52 @@ export function makeFields(device) {
   }
   return tex;
 }
+
+
+
+// Periodic 3-D fractal noise for the evaporating water and small suspended
+// particles. Each channel has an independent seed and size distribution.
+export function makeVolume(device){
+  const n=64,n2=n*n,N=n*n*n;
+  const data=new Uint8Array(N*4);
+  let seed=658581;
+  function rand(){
+    seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
+    return (seed>>>0)/4294967296;
+  }
+  function octave(dest,k,gain){
+    const k2=k*k;
+    const lattice=Float32Array.from({length:k2*k},()=>rand()-.5);
+    const base=new Uint16Array(n),next=new Uint16Array(n),w=new Float32Array(n);
+    for(let i=0;i<n;i++){
+      const v=i*k/n,t=v-Math.floor(v);
+      base[i]=Math.floor(v);next[i]=(base[i]+1)%k;
+      w[i]=t*t*(3-2*t);
+    }
+    let index=0;
+    for(let z=0;z<n;z++)for(let y=0;y<n;y++){
+      const a=base[y]*k+base[z]*k2,b=next[y]*k+base[z]*k2;
+      const c=base[y]*k+next[z]*k2,d=next[y]*k+next[z]*k2;
+      const wa=(1-w[z])*(1-w[y]),wb=(1-w[z])*w[y],wc=w[z]*(1-w[y]),wd=w[z]*w[y];
+      for(let x=0;x<n;x++,index++){
+        const u=base[x],v=next[x];
+        const m=lattice[a+u]*wa+lattice[b+u]*wb+lattice[c+u]*wc+lattice[d+u]*wd;
+        const l=lattice[a+v]*wa+lattice[b+v]*wb+lattice[c+v]*wc+lattice[d+v]*wd;
+        dest[index]+=gain*(m+(l-m)*w[x]);
+      }
+    }
+  }
+  for(let channel=0;channel<3;channel++){
+    const value=new Float32Array(N);
+    octave(value,4+channel*2,.65);
+    octave(value,9+channel*4,.38);
+    octave(value,19+channel*5,.217);
+    octave(value,39+channel*8,.139);
+    for(let i=0;i<N;i++)data[i*4+channel]=Math.max(0,Math.min(255,127.5+252*value[i]));
+  }
+  for(let i=3;i<data.length;i+=4)data[i]=rand()*255;
+  const texture=device.createTexture({label:'Evaporation volume',dimension:'3d',size:[n,n,n],
+    format:'rgba8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
+  device.queue.writeTexture({texture},data,{bytesPerRow:n*4,rowsPerImage:n},[n,n,n]);
+  return texture;
+}

@@ -29,7 +29,7 @@ svg{display:block;width:21px;height:21px;fill:none;stroke:currentColor;stroke-wi
 #overlay .tip{pointer-events:none}
 .tip i{width:3px;height:3px;margin:0 12px;border-radius:50%;background:#f4fff59e}
 kbd{font:500 11px system-ui;margin-right:6px;padding:0 6px;line-height:19px;border:1px solid #ffffff54;border-radius:5px}
-.touch,.tip .mobile,body[data-scene=lake] .tip,body[data-scene=lake] .touch,body[data-scene=lake] #quality,.waiting #tour,.waiting .tip,.waiting .touch,.waiting #home,.waiting #audio{display:none!important}
+.touch,.tip .mobile,body[data-scene=lake] .tip,body[data-scene=lake] .touch,.waiting #tour,.waiting .tip,.waiting .touch,.waiting #home,.waiting #audio{display:none!important}
 #unhide{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);color:white;background:#12231fa6;z-index:5;padding:10px 17px;font-size:14px}
 body.clean #overlay{display:none}
 body.clean canvas{cursor:none}
@@ -61,6 +61,9 @@ dd{margin:0;text-align:right;color:var(--accent)}
 #quality{font-size:14px;display:flex;align-items:center;justify-content:space-between;margin-top:8px}
 #quality div{display:flex;padding:3px;border-radius:36px;border:1px solid #ffffff32}
 #quality button{font-size:13px;padding:6px 13px}
+.view-actions{display:flex;gap:10px}
+body[data-scene=lake] #cascade{display:none}
+#cascade{background:var(--accent);color:#19291e}
 dialog .clean,#retry{width:100%;padding:.84em 0;margin:20px 0 0;border:1px solid #f4fff042}
 #warn{z-index:5;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center}
 #warn p{word-break:break-word}
@@ -69,7 +72,7 @@ dialog .clean,#retry{width:100%;padding:.84em 0;margin:20px 0 0;border:1px solid
 #overlay .touch{display:flex!important;touch-action:none}
 body.idle #overlay>.tools,body.idle #overlay>.switch,body.idle #overlay>#tour{opacity:.72}
 .waiting #overlay .touch,body[data-scene=lake] #overlay .touch{display:none!important}
-.tip .desktop{display:none}.tip .mobile{display:flex}
+.tip .desktop,#cascade .desktop{display:none}.tip .mobile{display:flex}
 #overlay .tip{right:50%;transform:translateX(50%);bottom:calc(18px + env(safe-area-inset-bottom));background:none;backdrop-filter:none;border:none;box-shadow:none;text-shadow:0 1px 5px #07170d,0 0 7px #07170d;font-size:13px}
 #pad{left:calc(var(--gap) + env(safe-area-inset-left));width:108px;height:108px;border-radius:50%;border:1.4px solid #fff8;background:#15281d48;align-items:center;justify-content:center}
 #pad div{width:43px;height:43px;border-radius:50%;background:#ffffff68;border:1px solid #ffffffa3}

@@ -94,7 +94,7 @@ function makeFields(device) {
   return tex;
 }
 
-const shader = `
+const shader = origin => `
 struct WaterFrame {
   vp: mat4x4f,
   invVP: mat4x4f,
@@ -116,8 +116,9 @@ struct WaterFrame {
 @group(1) @binding(6) var sunCompare: sampler_comparison;
 
 const fogColor = vec3f(.216, .31, .30);
-const lip = vec3f(-1.65, 4.49, -16.8);
-const plunge = vec2f(-1.504, -15.76);
+// Origin is the world-space transform of SM_Spindrift in the saved UE level.
+const lip = vec3f(${origin.map(n=>n.toFixed(7)).join(',')});
+const plunge = lip.xz + vec2f(.146, 1.04);
 const airWater = .7501875;
 
 fn rnd(n: f32) -> f32 {
@@ -259,8 +260,8 @@ fn caustics(p: vec3f, t: f32, dist: f32) -> f32 {
 
 // White water travels out on a group of eddies and tears into lace at their edge.
 fn whitewater(p:vec2f,t:f32,footprint:f32)->vec2f{
-  let d=p-plunge-vec2f(.015,.07);
-  let ellipse=d*vec2f(.798,1.13);
+  let d=p-plunge-vec2f(.015,.123);
+  let ellipse=d*vec2f(.66,1.231);
   let r=length(ellipse);
   if(r>3.55){return vec2f(0.);}
   let l=clamp(log2(max(.001,footprint*72.)),0.,6.);
@@ -279,15 +280,15 @@ fn whitewater(p:vec2f,t:f32,footprint:f32)->vec2f{
   let c=textureSampleLevel(aeration,waveSampler,.915*q+.151*b.rg+tide*.86,l);
   let pressure=cos(21.9*r-5.4*t+4.7*a.b+2.6*b.x+dir.x*1.72);
   let push=sin(9.1*r-3.2*t+3.6*b.r+dir.y*3.);
-  let holes=smoothstep(.242,.734,.43*b.x+.36*b.y+.21*c.z-.11*pressure);
+  let holes=smoothstep(.329,.709,.43*b.x+.36*b.y+.21*c.z-.11*pressure);
   let veil=exp(-r*r*.877);
-  let band=1.-smoothstep(.411,1.629,r+.5*(b.r-.5)+.37*(a.b-.5)+.087*push);
+  let band=1.-smoothstep(.589,1.648,r+.674*(b.r-.5)+.37*(a.b-.5)+.087*push);
   let edge=smoothstep(.11,.81,holes+(.57*b.z+.23*c.x-.35))*.43;
   let impact=.44*exp(-r*r*3.52);
-  let cover=impact+band*(.021+.721*holes+edge*.405)+veil*(.021+.32*c.a)+
+  let cover=impact+band*(.013+.903*holes+edge*.495)+veil*(.021+.32*c.a)+
       max(0.,pressure-.05)*(.171+edge)*exp(-r*.83)*smoothstep(.14,.71,b.x);
   let gleam=.071*pressure+.14*push+.083*(a.b-.5);
-  return vec2f(clamp(cover,0.,1.),.41+.64*holes+.29*c.a+.18*b.x+gleam);
+  return vec2f(clamp(cover,0.,1.),.471+.491*holes+.292*c.a+.138*b.x+gleam*1.131);
 }
 
 fn driftingLeaf(p: vec2f, t: f32, footprint: f32, col: vec3f) -> vec3f {
@@ -499,7 +500,15 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
     du*vec2f(.048,.131),dv*vec2f(.048,.131)).rg-.5;
   let longSlope=(1.-lowView)*longFlow*vec2f(.117,.166);
   let broad=unit3(vec3f(-wave.y-longSlope.x,1.,-wave.z-longSlope.y));
-  let glossyN=unit3(mix(broad,n,(.26+.74*nearGloss)*bandpass));
+  // The impact excites a train of long waves that broadens as it
+  // travels down the pool. Shorter ripples ride the leading faces.
+  let wake=p.xz-plunge;
+  let lowRing=length(wake*vec2f(.712,1.));
+  let phase=lowRing*7.74-t*4.93+longFlow.r*2.4+.214*sin(.52*t+3.2*p.x);
+  let carrier=sin(phase)+.39*cos(lowRing*13.61-7.86*t+2.1*longFlow.g);
+  let pulse=exp(-.134*lowRing*lowRing)*smoothstep(.28,.89,lowRing);
+  let groupSlope=pulse*carrier*vec2f(.032,.077)*wake/max(lowRing,.28);
+  let glossyN=unit3(mix(broad,n,(.26+.74*nearGloss)*bandpass)+vec3f(groupSlope.x,0.,groupSlope.y));
   let rayOut = reflect(ray,glossyN);
   let flatUV = imageUV(view.mirrorVP*vec4f(p,1.));
   let depth0 = reflectedDepthAt(flatUV);
@@ -560,16 +569,39 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
   let aerated=p.xz-plunge;
   let zone=exp(-dot(aerated*vec2f(.36,.311),aerated*vec2f(.36,.311)));
   let shadeZone=exp(-dot(aerated*vec2f(.211,.222),aerated*vec2f(.211,.222)));
-  let waterDepth=mix(volume,min(volume,vec3f(.019,.056,.032)),shadeZone);
-  let trappedAir=vec3f(.0076,.028,.0214)*zone*(1.03+.32*shafts+.313*n.z);
-  let deep=vec3f(.0031,.0054,.0073)*shadeZone;
+  let waterDepth=mix(volume,min(volume,vec3f(.0163,.0567,.0292)),shadeZone);
+  let trappedAir=vec3f(.0036,.0183,.0141)*zone*(1.03+.32*shafts+.313*n.z);
+  let discharge=exp(-dot(aerated*vec2f(.471,.664),aerated*vec2f(.471,.664)));
+  let deep=vec3f(.0021,.0042,.0049)*shadeZone+vec3f(.0084,.051,.044)*discharge;
   water=mix(water,water-(volume-waterDepth)*(1.-fresnel),shadeZone);
   water+=trappedAir+deep;
+  let confined=smoothstep(1.21,2.97,abs(aerated.x))*shadeZone;
+  water*=1.-vec3f(.65,.581,.562)*confined;
   water += whiteLight * (.12 + through) * farFacet*facetMask*glints*(1.-shadeZone*.85) + meniscus*(1.-.96*shadeZone);
+  // Integrate the small, bright faces of broken waves under the falling sheet.
+  let cascadeRay=unit3(vec3f(plunge.x+.052,1.05,plunge.y)-p);
+  let longitudinal=dot(cascadeRay,rayFine);
+  let matchAzimuth=clamp(1.-pow(abs(rayFine.x-cascadeRay.x)*3.94,2.),0.,1.);
+  let sprayView=smoothstep(.50,.927,longitudinal)*matchAzimuth;
+  let fineBand=textureSampleGrad(waves,waveSampler,vec2f(.148*p.x,lowRing*1.27)+vec2f(-.011,-.382)*t,du*.19,dv*.37);
+  let tinyMirrors=smoothstep(.477,.652,.31*fineBand.r+.24*fineBand.b+.39*micro.z+.19*polished);
+  let folds=textureSampleGrad(waves,waveSampler,vec2f(.237*p.x,lowRing*4.78)+vec2f(.021,-2.296)*t,du*.39,dv*1.187);
+  let fracture=smoothstep(.41,.597,.64*folds.b+.28*folds.r+.16*fineBand.g-.031);
+  let front=smoothstep(.621,1.07,carrier+.869*(fineBand.b-.5)+.72*(micro.z-.5));
+  let microGlint=smoothstep(.278,.61,polished+.84*(folds.r-.5)+.45*(micro.y-.5));
+  let glitterBand=front*(.04+1.83*microGlint)*tinyMirrors*sprayView*nearGloss*fracture*pulse;
+  water+=vec3f(.124,.148,.151)*glitterBand;
   let footprint = max(length(du),length(dv));
   let foam = whitewater(p.xz,t,footprint);
-  let froth = airFog(vec3f(.161,.257,.222)*foam.y,dist);
-  water = mix(water,froth,foam.x);
+  let froth = airFog(vec3f(.111,.205,.158)*foam.y,dist);
+  let eddy=exp(-dot(aerated*vec2f(.62,.694),aerated*vec2f(.62,.694)));
+  let mossySide=smoothstep(.17,1.84,-aerated.x)*shadeZone;
+  water*=1.-vec3f(.828,.828,.772)*mossySide;
+  water=mix(water,froth,foam.x);
+  let chalk=vec3f(.087,.166,.114)*(.714+.494*micro.z);
+  water=mix(water,chalk,eddy*.072);
+  let wavefront=(.51+.49*cos(21.*length(aerated)-7.*t+4.*n.z));
+  water+=vec3f(.032,.054,.048)*wavefront*wavefront*smoothstep(.21,.55,polished)*zone*zone;
   if (shadeZone<.39){water = driftingLeaf(p.xz,t,footprint,water);}
   let beyond = max(smoothstep(19.,22.,abs(p.x)),smoothstep(28.,35.,abs(p.z)));
   water = mix(water,vec3f(.011,.027,.02),beyond);
@@ -644,8 +676,10 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
 `;
 
 
-export function createWater(device) {
-  const module = device.createShaderModule({ label:'Falls, spray and pool', code:shader });
+export function createWater(device, plume) {
+  const origin=plume?.[0]?.slice(9,12);
+  if(origin?.length!==3||!origin.every(Number.isFinite)||origin[1]<=0)throw Error('瀑布缺少有效的关卡坐标。');
+  const module = device.createShaderModule({ label:'Falls, spray and pool', code:shader(origin) });
   const fields = makeFields(device), foam=makeFoam(device);
   const waveSampler = device.createSampler({
     addressModeU:'repeat', addressModeV:'repeat',
@@ -721,7 +755,7 @@ export function createWater(device) {
     pass.draw(6*3*80,65,0,4);
     pass.setPipeline(above ? upperCrest : crest);
     pass.draw(6*304*54);
-    pass.draw(6*19*26,37,0,1);
+    pass.draw(6*19*26,45,0,1);
     pass.setPipeline(above ? upperSpray : spray);
     pass.draw(6,35667);
   }

@@ -14,6 +14,9 @@ struct Frame {
 @group(0) @binding(7) var shaleN:texture_2d<f32>;
 @group(0) @binding(8) var moss:texture_2d<f32>;
 @group(0) @binding(9) var mossN:texture_2d<f32>;
+@group(0) @binding(10) var clouds3:texture_3d<f32>;
+@group(0) @binding(11) var cloudSampler:sampler;
+fn volume(p:vec3f)->vec4f{return textureSampleLevel(clouds3,cloudSampler,p,0.);}
 const PI=3.14159265359;
 const invIndex=.75018755;
 const index2=1.776889;
@@ -51,7 +54,7 @@ fn sunlight(p:vec3f,n:vec3f,foliage:f32)->f32{
   let b=sunMap(f.nearVP,p+mix(.0021,.00062,foliage)*n);
   var farLight=1.;
   if(all(a.xy>=vec2f(.001))&&all(a.xy<vec2f(.999))){
-    let d=vec2f(.58/4096.);
+    let d=vec2f(.58)/vec2f(textureDimensions(farZ));
     farLight=.25*(
       textureSampleCompareLevel(farZ,compare,a.xy+d,a.z-bias)+
       textureSampleCompareLevel(farZ,compare,a.xy-d,a.z-bias)+
@@ -60,7 +63,7 @@ fn sunlight(p:vec3f,n:vec3f,foliage:f32)->f32{
   }
   let blend=1.-smoothstep(.453,.487,max(abs(b.x-.5),abs(b.y-.5)));
   if(blend<.001){return farLight;}
-  let d=vec2f(.61/2048.);
+  let d=vec2f(.61)/vec2f(textureDimensions(nearZ));
   let z=b.z-bias*.33;
   let direct=.25*(
     textureSampleCompareLevel(nearZ,compare,b.xy+d,z)+

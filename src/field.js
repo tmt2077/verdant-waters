@@ -37,7 +37,7 @@ function inside(planes,p,r) {
   }
   return true;
 }
-function bitmapFactory(d){
+function bitmapFactory(d,textureLimit){
   const code=`
   @group(0) @binding(0) var tex:texture_2d<f32>;
   @group(0) @binding(1) var s:sampler;
@@ -54,7 +54,14 @@ function bitmapFactory(d){
   const sampler=d.createSampler({minFilter:'linear',magFilter:'linear'});
   const mips=new Map();
   return async (bytes,srgb=true)=>{
-    const bmp=await createImageBitmap(new Blob([bytes],{type:'image/webp'}),{premultiplyAlpha:'none',colorSpaceConversion:'none'});
+    const options={premultiplyAlpha:'none',colorSpaceConversion:'none'};
+    let bmp=await createImageBitmap(new Blob([bytes],{type:'image/webp'}),options);
+    const factor=textureLimit/Math.max(bmp.width,bmp.height);
+    if(factor<1){
+      const original=bmp;
+      bmp=await createImageBitmap(original,{...options,resizeWidth:Math.ceil(original.width*factor),resizeHeight:Math.ceil(original.height*factor),resizeQuality:'high'});
+      original.close();
+    }
     const size=[bmp.width,bmp.height],format=srgb?'rgba8unorm-srgb':'rgba8unorm';
     const mipLevelCount=Math.floor(Math.log2(Math.max(...size)))+1;
     if(!mips.has(format))mips.set(format,d.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'vs'},fragment:{module,entryPoint:'fs',targets:[{format}]}}));
@@ -73,11 +80,39 @@ function bitmapFactory(d){
     return texture;
   };
 }
-export async function openField(canvas,read,progress=()=>{}){
+// Both views belong to this document. Use identical data ranges only within
+// the same decoded archive, even if the other view opened first.
+let pendingDevice;
+export function graphics(){
+  return pendingDevice??=allocate();
+}
+async function allocate(){
   if(!navigator.gpu)throw Error('当前浏览器未开启 WebGPU，请使用支持硬件加速的 Chrome 或 Edge。');
   const adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
   if(!adapter)throw Error('未找到可用的 WebGPU 显卡。请打开浏览器硬件加速。');
   const device=await adapter.requestDevice();
+  const mobile=matchMedia('(pointer:coarse)').matches||navigator.deviceMemory<=4;
+  const textureLimit=mobile?(navigator.deviceMemory<=4?640:768):Infinity;
+  const decode=bitmapFactory(device,textureLimit);
+  const textures=new Map(),buffers=new Map();
+  function image(bytes,srgb=true,archive='shading'){
+    const key=[archive,bytes.byteOffset,bytes.byteLength,+srgb].join('/');
+    if(!textures.has(key))textures.set(key,decode(bytes,srgb));
+    return textures.get(key);
+  }
+  function geometry(bytes,usage){
+    const key=[usage,bytes.byteOffset,bytes.byteLength].join('/');
+    if(!buffers.has(key))buffers.set(key,put(device,bytes,usage));
+    return buffers.get(key);
+  }
+  const side=mobile?2048:4096;
+  const shadowMap=device.createTexture({label:'Active sun depth',size:[side,side],format:Z,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
+  return {adapter,device,mobile,image,geometry,shadowMap,sunOwner:null};
+}
+
+export async function openField(canvas,read,progress=()=>{}){
+  const shared=await graphics();
+  const {device,adapter,geometry,image}=shared;
   const fmt=navigator.gpu.getPreferredCanvasFormat(), ctx=canvas.getContext('webgpu');
   ctx.configure({device,format:fmt,alphaMode:'opaque'});
   const errors=[];
@@ -117,13 +152,14 @@ export async function openField(canvas,read,progress=()=>{}){
   const shadow=pipeline('Sun visibility',[sunLayout,matLayout],terrain,'place','shadow',inputs,null,'write',2);
   const atmosphere=pipeline('Dome',[globalLayout],terrain,'plane','sky',[],HDR,'read');
   const grade=pipeline('Presentation',[globalLayout,postLayout],post,'plane','grade',[],fmt,false);
-  const water=createWater(device);
+  const [level,g]=header(geo);
+  const water=createWater(device,level.plume);
   const lin=device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear'});
   const repeat=device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear',addressModeU:'repeat',addressModeV:'repeat',addressModeW:'repeat',maxAnisotropy:4});
   const compare=device.createSampler({compare:'less-equal',minFilter:'linear',magFilter:'linear'});
   const volume=device.createTexture({size:[160,128,256],dimension:'3d',format:'r8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
   device.queue.writeTexture({texture:volume},ambient,{bytesPerRow:160,rowsPerImage:128},[160,128,256]);
-  const image=bitmapFactory(device),materials={};
+  const materials={};
   const [textures,bytes]=header(shading);
   let done=0;
   const jobs=Object.entries(textures);
@@ -149,10 +185,9 @@ export async function openField(canvas,read,progress=()=>{}){
     const props=put(device,new Float32Array([kind,kind===7?.007:kind===6?.024:.013,1,0]),GPUBufferUsage.UNIFORM);
     materials[key]={bg:bind(matLayout,[ref.color.createView(),ref.normal.createView(),{buffer:props}])};
   }
-  const [level,g]=header(geo);
   const toGpu=(part)=>part.levels.map(l=>({
-    v:put(device,g(l.v),GPUBufferUsage.VERTEX),
-    i:put(device,g(l.i),GPUBufferUsage.INDEX),count:l.i[1]/(l.small?2:4),format:l.small?'uint16':'uint32'
+    v:geometry(g(l.v),GPUBufferUsage.VERTEX),
+    i:geometry(g(l.i),GPUBufferUsage.INDEX),count:l.i[1]/(l.small?2:4),format:l.small?'uint16':'uint32'
   }));
   let maxCount=0;
   const objects=level.models.map(o=>{
@@ -161,7 +196,7 @@ export async function openField(canvas,read,progress=()=>{}){
     const instances=[];
     const [x,y,z]=o.center;
     for(let i=0;i<raw.length;i+=12){
-      const m=raw.subarray(i,i+12);
+      const m=raw.slice(i,i+12);
       const center=[0,1,2].map(j=>m[9+j]+x*m[j]+y*m[3+j]+z*m[6+j]);
       const s=Math.max(...[0,3,6].map(j=>Math.hypot(m[j],m[j+1],m[j+2])));
       instances.push({m,center,r:s*o.radius});
@@ -171,7 +206,7 @@ export async function openField(canvas,read,progress=()=>{}){
     return {name:o.name,instances,parts,hasLod:parts.some(p=>p.levels.length>1)};
   });
   const rt=(w,h,format=HDR)=>device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
-  const sunMap=rt(4096,4096,Z);
+  const sunMap=shared.shadowMap;
   const moss=materials.Understory;
   function viewState(sun=false){
     const ubo=device.createBuffer({size:256,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.UNIFORM});
@@ -257,7 +292,8 @@ export async function openField(canvas,read,progress=()=>{}){
     const camera=(o,a)=>setup(mul(projection,M.lookAt(M.create(),o,a,[0,1,0])),o);
     const real=camera(eye,aim),reflect=camera(mirror(eye),mirror(aim));
     const enc=device.createCommandEncoder();
-    if(shadowDirty){
+    if(shadowDirty||shared.sunOwner!==sunlight){
+      shared.sunOwner=sunlight;
       const sunCam=setup(sunVP,[0,55,0]);updateFrame(sunlight,sunCam,0,false);
       const p=enc.beginRenderPass({colorAttachments:[],depthStencilAttachment:ztarget(sunMap)});
       drawGeometry(p,sunlight,sunCam,true,false);p.end();shadowDirty=false;
@@ -291,5 +327,5 @@ export async function openField(canvas,read,progress=()=>{}){
   const err=await device.popErrorScope();
   if(err)throw Error(err.message);
   progress(.94);
-  return {draw,resize,device,adapter,params,configureSun,errors,get stats(){return stats},destroy(){water.destroy();ctx.unconfigure();device.destroy()}};
+  return {draw,resize,device,adapter,params,configureSun,errors,get stats(){return stats},destroy(){water.destroy();ctx.unconfigure()}};
 }
