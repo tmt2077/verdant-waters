@@ -68,11 +68,15 @@ fn bend(p:vec3f,eye:vec3f)->vec3f{
     let bend=.144*max(0.,radial-.27)*sin(phase+local.y*.83+local.x*.641);
     var a=vec3f(offset.x,bend,offset.y);
     if(f.screen.z<1.5){
-      let wind=t*.581+p.z*.163+p.x*.317;
-      let breeze=.061*sin(wind)+.039*sin(wind*1.71+phase);
-      let gust=.023*sin(wind*1.94+local.y*1.739+local.x);
-      let w=gust*sat(radial*.51);
-      a+=vec3f(breeze*h*h+w,.64*w,.69*breeze*h*h+w);
+      // Sway travels through the crown as a whole. Suppress unresolved
+      // tip motion as it falls below the projected width of one needle.
+      let dist=length(origin.xz-f.eye.xz);
+      let calm=1.-smoothstep(8.,37.,dist);
+      let wind=t*.374+origin.z*.163+origin.x*.317;
+      let breeze=(.0173*sin(wind)+.0052*sin(wind*1.637+phase))*(.129+.871*calm);
+      let gust=.0067*sin(wind*1.873+local.y*.349+local.x*.211)*calm;
+      let w=gust*sat(radial*.51)*h;
+      a+=vec3f(breeze*h*h+w,.42*w,.64*breeze*h*h+w);
     }
     p+=m*a;
     // Leaders on the windward shoulder lean out of the stand. All needle,
@@ -87,7 +91,7 @@ fn bend(p:vec3f,eye:vec3f)->vec3f{
     let flutter=.48*sin(w)+.23*sin(w*2.17+p.y*3.61)+.29*sin(t*1.18+p.z*2.38);
     // Rotation is pinned at the petiole. The parent wood does not move.
     let broad=sourceKind==6.||sourceKind==11.||sourceKind==18.;
-    let turn=select(1.,.73*uv.y*uv.y,broad);
+    let turn=select(.63,.57*sat(uv.y)*sat(uv.y),broad)*(1.-.93*smoothstep(6.,23.,length(origin.xz-f.eye.xz)));
     let amp=mat.y*turn*sat(local.y*.9+.15);
     p+=vec3f(flutter,.28*sin(w*1.4),.66*cos(w+.4))*amp;
   }
@@ -95,9 +99,11 @@ fn bend(p:vec3f,eye:vec3f)->vec3f{
   // is based on the trunk origin, so separate material sections stay seamed.
   if(sourceKind>=22.&&sourceKind<=25.&&f.screen.z<1.5){
     let h=sat(local.y*.196);
-    let phase=t*.657+seed*6.283+p.z*.089+p.x*.271;
-    let sway=.043*sin(phase)+.012*sin(phase*1.94+local.z*.16);
-    let leafWind=select(.0,.007*(sin(phase*2.21+p.y*.97)+.36*cos(t*1.9+local.x*1.71)),sourceKind>=23.);
+    let dist=length(origin.xz-f.eye.xz);
+    let calm=1.-smoothstep(6.,29.,dist);
+    let phase=t*.451+seed*6.283+origin.z*.089+origin.x*.271;
+    let sway=(.0092*sin(phase)+.0033*sin(phase*1.673+local.z*.16))*(.182+.818*calm);
+    let leafWind=select(.0,.0034*(sin(phase*1.697+p.y*.47)+.27*cos(t*1.18+local.x*.57))*calm,sourceKind>=23.);
     p+=m*(vec3f(1.,-.114,.418)*sway+vec3f(.83,.519,.243)*leafWind)*h*h;
   }
   if(sourceKind==13.){
@@ -145,15 +151,17 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,bump:vec2f)->vec3f{
   let s=inverseSqrt(max(1e-13,max(dot(u,u),dot(v,v))));
   return normalize(n+(bump.x*u-bump.y*v)*s);
 }
-fn caustic(p:vec3f,depth:f32)->f32{
+fn caustic(p:vec3f,depth:f32)->vec3f{
   let q=projectedSkin(p);
   let light=focusedAt(q);
   let field=focusing(light.rgb,depth);
   let h=lantern(q,f.eye.w);
   let rolloff=max(.16,1.-smoothstep(9.,24.,length(f.eye.xyz-p)));
-  let flare=powerPeak(field)*(.64+.53*h);
-  let glow=.698+.218*h;
-  return max(.177,glow+rolloff*(.38*(field-1.)+.942*flare));
+  let flare=powerPeak(field)*(.47+.271*h);
+  let glow=.762+.132*h;
+  let footprint=prism(q,field,depth,distance(p,f.eye.xyz));
+  let density=.137*(field-1.)+.332*flare;
+  return max(vec3f(.219),glow+rolloff*(density+footprint));
 }
 fn atmospheric(p:vec3f,d:f32,V:vec3f)->vec3f{
   let h=sat((p.y+1.)*.044);
@@ -333,7 +341,7 @@ fn lightGround(v:VOut)->vec4f{
     if(kind==5.||needleSource(kind)||kind==29.){
       let area=abs(gu.x*gv.y-gu.y*gv.x);
       let major=max(dot(gu,gu),dot(gv,gv));
-      let anisotropy=clamp(sqrt(area/max(major,1e-9))*.71,.083,.613);
+      let anisotropy=clamp(sqrt(area/max(major,1e-9))*.801,.216,.718);
       diffuse=textureSampleGrad(albedo,tiled,st,gu*anisotropy,gv*anisotropy);
     }
     bump=textureSample(normalTex,tiled,st).rg*2.-1.;
@@ -1296,7 +1304,7 @@ struct SurveyOutput { @location(0) value:vec4f,@location(1) slot:u32 }
   let gu=dpdx(uv);let gv=dpdy(uv);
   let area=abs(gu.x*gv.y-gu.y*gv.x);
   let major=max(dot(gu,gu),dot(gv,gv));
-  let anisotropy=clamp(sqrt(area/max(major,1e-9))*.71,.083,.613);
+  let anisotropy=clamp(sqrt(area/max(major,1e-9))*.801,.216,.718);
   let a=textureSampleGrad(albedo,tiled,uv,gu*anisotropy,gv*anisotropy).a;
   let d=distance(f.eye.xyz,v.pos);
   if(d<.103&&f.screen.z<.5){let grain=fract(52.982*fract(dot(floor(v.clip.xy),vec2f(.06711056,.00583715))));if(grain>smoothstep(.044,.103,d)){discard;}}

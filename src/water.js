@@ -387,7 +387,30 @@ fn lantern(uv:vec2f,t:f32)->f32{
   return smoothstep(.329,.695,.557*a.b+.443*b.b);
 }
 
-fn caustics(p:vec3f,t:f32,dist:f32)->f32{
+// Chromatic receiver footprints. Apply Snell's tangential invariant to
+// three effective bands of the sun after the green ray has been traced.
+// In a flat area each location has unit power in all three bands, so no
+// colour shift occurs. Shadowing and the finite solar disc precede this.
+fn sunShift(horizontal:vec2f,n:f32)->vec2f{
+  return horizontal*inverseSqrt(max(.041,n*n-dot(horizontal,horizontal)));
+}
+fn prism(q:vec2f,mid:f32,h:f32,dist:f32)->vec3f{
+  let incoming=transmittedSun().xz*1.333;
+  let center=sunShift(incoming,1.333);
+  let visibility=(1.-smoothstep(6.7,21.,dist))*smoothstep(.091,.52,h)*
+     (1.-smoothstep(2.88,6.1,h));
+  // Resolve sub-texel dispersion at the rim of a fold. The separation
+  // has a display gain to survive the filtered WebGPU reconstruction.
+  let depth=min(h,3.13)*2.73;
+  let red=focusing(focusedAt(q+depth*(sunShift(incoming,1.3291)-center)).rgb,h);
+  let blue=focusing(focusedAt(q+depth*(sunShift(incoming,1.3419)-center)).rgb,h);
+  let energy=vec3f(red,mid,blue);
+  let ridge=smoothstep(1.051,2.47,max(red,max(mid,blue)));
+  let gray=dot(energy,vec3f(.239,.641,.12));
+  let color=(energy-gray)*(.78*visibility*ridge);
+  return color*inverseSqrt(1.+6.47*dot(color,color));
+}
+fn caustics(p:vec3f,t:f32,dist:f32)->vec3f{
   let q=projectedSkin(p);
   let refracted=focusedAt(q);
   let h=max(.0,-p.y);
@@ -401,7 +424,9 @@ fn caustics(p:vec3f,t:f32,dist:f32)->f32{
   let warp=textureSampleLevel(waves,waveSampler,q*.089+t*vec2f(-.015,.011),1.);
   let fine=causticTile(vec2f(-q.y,q.x)*.375+(warp.rg-.5)*.107,t,max(.0,log2(max(.001,dist*132./view.flags.z))));
   let pin=smoothstep(.215,.784,fine)*(.264+.673*m);
-  return depth*(.039+(.23+.822*m)*(.051+.138*power+1.23*peak+.177*pin))*visible;
+  let natural=.039+(.278+.618*m)*(.074+.059*power+.317*peak+.046*pin);
+  let spectral=prism(q,power,h,dist)*(.252+.281*m);
+  return max(vec3f(.007),depth*(natural+spectral)*visible);
 }
 
 // Follow parcels of entrained air as they spread from the plunge point.
@@ -514,48 +539,90 @@ fn driftingLeaf(p: vec2f, t: f32, footprint: f32, col: vec3f) -> vec3f {
   return mix(col*(1.-shadow*.4)+vec3f(contact*.019),pigment*(shade+.27*vein+.064*fibers),coverage);
 }
 
+// A few illuminated grains are advected along the channel. Reproject a
+// candidate into ray space, and reject hits behind the nearest surface.
+fn alluvium(eye:vec3f,ray:vec3f,pathLength:f32,t:f32)->vec3f{
+  let current=vec3f(-.013,.006,.076)*t;
+  let grid=2.19;
+  let stride=.31;
+  var sum=vec3f(.0);
+  for(var i=0;i<15;i++){
+    let offset=(f32(i)+.64)*stride;
+    if(offset>pathLength+.19){break;}
+    let cell=floor((eye+ray*offset-current)*grid);
+    let seed=random3(cell);
+    let tint=random3(cell+13.9);
+    let flutter=sin(t*vec3f(.936,.678,1.076)+4.31*tint);
+    let center=(cell+.187+.626*seed+.047*flutter)/grid+current;
+    let v=center-eye;
+    let s=dot(v,ray);
+    if(abs(s-offset)>.5*stride||s>pathLength-.006||s<.12){continue;}
+    let size=.00074+.00294*tint.x*tint.x;
+    let aperture=max(size,.00131*s);
+    let d2=dot(v-s*ray,v-s*ray);
+    let mask=max(.0,1.-d2/(aperture*aperture));
+    let scatter=mask*mask*smoothstep(.18,.64,s)*exp(-.279*s)*pow(size/aperture,2.);
+    sum+=mix(vec3f(.23,.341,.251),vec3f(.616,.481,.213),tint.y)*
+         scatter*(.49+.513*tint.z)*(.816+.178*flutter.y);
+  }
+  return sum;
+}
+// Distance in the medium begins at the camera or the water surface.
+// Accumulate path extinction before applying the broad in-scattered lobe.
+fn streamConcentration(p:vec3f,t:f32)->f32{
+  let drift=vec2f(.0091,.027)*t;
+  let eddy=mistNoise(p.xz*.046+vec2f(.012,.013)*p.y-drift*.353,5.21);
+  let mixFlow=mistNoise(vec2f(p.x-.471*p.z,p.z+.473*p.x)*.103+vec2f(.027,-.05)*p.y-drift,4.6);
+  let sediment=.38*eddy+.62*mixFlow;
+  let jet=exp(-.227*length(p.xz-plunge));
+  let deep=smoothstep(.73,3.1,-p.y);
+  return .474+.626*smoothstep(.413,.604,sediment)+.408*jet+.156*deep;
+}
 fn underwater(rgb: vec3f, ray: vec3f, d: f32, t: f32, jitter: f32) -> vec3f {
   let eye=view.eyeTime.xyz;
   let sun=transmittedSun();
   let depth=max(.0,-eye.y);
-  let forward=pow(max(dot(ray,sun),0.),3.);
-  let trans=exp(-d*vec3f(.356,.201,.201));
-  let tilt=sun.xz/sun.y;
-  let rayLength=min(14.,d);
-  let origin=projectedSkin(eye);
-  let stepSize=rayLength/24.;
-  let stride=(ray.xz-ray.y*tilt)*stepSize;
-  let offset=.21+.58*jitter;
-  let rate=stepSize*(.185-.211*ray.y);
-  var weight=exp(-.211*depth-offset*rate);
-  let decay=exp(-rate);
-  var beams=.0;
-  for(var j=0; j<24; j++){
-    let i=f32(j)+offset;
-    let q=origin+stride*i;
-    let h=max(.05,depth-i*stepSize*ray.y);
-    let flux=focusedAt(q);
-    let column=focusing(flux.rgb,.451+h);
-    let focus=powerPeak(column);
-    let veil=lantern(q,t);
-    let sheets=.13+1.43*veil*veil;
-    let secondary=.137+.184*veil;
-    let energy=(secondary+(1.-secondary)*flux.a)*sheets*(.113+.294*column+1.712*focus);
-    beams+=weight*energy;
-    weight*=decay;
+  let mu=clamp(dot(ray,sun),-1.,1.);
+  let forward=pow(max(.0,mu),3.);
+  let phase=.8319*inverseSqrt(pow(max(.31,1.1681-.82*mu),3.));
+  let reach=min(12.65,d);
+  let count=14;
+  let dl=reach/f32(count);
+  let extinction=vec3f(.58,.374,.444);
+  let offset=.433+.134*jitter;
+  var path=0.;
+  var haze=vec3f(0.);
+  var density=1.;
+  for(var j=0;j<count;j++){
+    let r=(f32(j)+offset)*dl;
+    let p=eye+ray*r;
+    let q=projectedSkin(p);
+    let h=max(.0,-p.y);
+    if(j%2==0){density=streamConcentration(p+ray*(.48*dl),t);}
+    let l=focusedAt(q);
+    let opening=mistNoise(q*.027+vec2f(.0017,.0012)*t,5.46);
+    let spread=.077+1.474*smoothstep(.392,.593,opening);
+    let penumbra=.547+.453*l.a;
+    let sunlit=penumbra*spread*exp(-.342*h);
+    let narrow=.01*(focusing(l.rgb,.57+h)-1.);
+    let tint=mix(vec3f(.0027,.115,.086),vec3f(.209,.143,.026),
+       .811*smoothstep(.455,.673,opening)*smoothstep(.277,.951,l.a));
+    let radiance=tint*(.573+.284*ray.y+.141*forward)*exp(-.171*h)+
+       vec3f(.051,.069,.043)*(.594+.634*phase)*sunlit*(1.+narrow);
+    let segment=density*dl;
+    let atten=exp(-extinction*(path+.5*segment));
+    haze+=radiance*atten*extinction*segment;
+    path+=segment;
   }
-  let column=beams*stepSize*(.84+1.78*forward);
-  let tint=mix(vec3f(.008,.034,.038),vec3f(.016,.073,.077),
-               clamp(.57+.74*ray.y+.19*forward,0.,1.));
-  let glow=tint*(.721+.294*smoothstep(2.,11.,d))*exp(-.158*depth);
-  let color=mix(glow,rgb,trans)+vec3f(.0172,.0467,.0378)*column;
+  let trans=exp(-extinction*(path+max(.0,d-reach)*density));
+  let color=haze+rgb*trans+alluvium(eye,ray,d,t);
   // A soft column of air is carried below the impact. Integrate the part
   // visible along the eye ray, capped by the bed or by the free surface.
   let center = vec3f(plunge.x,-.59,plunge.y);
   let closest = clamp(dot(center-eye,ray),0.,d);
   let delta = eye + ray*closest - center;
   let ellipse = delta*vec3f(1.34,1.41,1.85);
-  var foam = exp(-dot(ellipse,ellipse))*exp(-closest*.335);
+  var foam = exp(-dot(ellipse,ellipse))*exp(-closest*.415);
   if (foam>.001) {
     let cell = vec2f(delta.x+.7*delta.z,delta.y);
     let field = mistNoise(cell*.88-vec2f(.06,.74)*t,.71);
@@ -588,7 +655,7 @@ fn underwater(rgb: vec3f, ray: vec3f, d: f32, t: f32, jitter: f32) -> vec3f {
        light+=exp(-depths*.74)*density*step*(.316+.519*specks);
     }
     let tint=vec3f(.142,.367,.389)*(.752+.823*min(1.,light));
-    let factor=(1.-exp(-depths*1.72))*exp(-.241*front);
+    let factor=(1.-exp(-depths*1.72))*exp(-.468*front);
     return mix(color,tint,clamp(factor+.164*foam,.0,.863));
   }
   return mix(color,vec3f(.17,.43,.413),clamp(foam,0.,.71));
@@ -700,7 +767,7 @@ fn underside(uv:vec2f,ray:vec3f,p:vec3f,n:vec3f,t:f32,footprint:f32)->vec3f {
   let ground=removeAirFog(reflected,dist+optical);
   let shimmer=caustics(object,t,dist+optical);
   let bed=ground*vec3f(1.06,1.166,.903)*(.922+1.55*shimmer)/(1.+.71*ground.g);
-  let tr=exp(-optical*vec3f(.459,.217,.182))*(1.-smoothstep(.0,.059,object.y));
+  let tr=exp(-optical*vec3f(.683,.417,.481))*(1.-smoothstep(.0,.059,object.y));
   let grazing=1.-smoothstep(.024,.265,ray.y);
   let reflectedFog=mix(vec3f(.013,.043,.052),vec3f(.021,.071,.076),grazing);
   let pool=mix(reflectedFog,bed,tr);
@@ -907,7 +974,8 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
   let light=.368+.597*shafts+.391*indirect+.393*sunlit;
   let tint=mix(vec3f(.044,.061,.015),vec3f(.011,.033,.014),shore)*light;
   let clarity=fluxAbsorb(mode,mediumLength)*vec3f(1.41,2.34,2.46);
-  let absorption=exp(-.924*mediumLength*mix(vec3f(1.53,.81,1.28),clarity,select(.0,.731,mode.sea.x>.1)));
+  let sediment=streamConcentration(.53*bed+.47*p,t);
+  let absorption=exp(-(1.183*sediment+.041)*mediumLength*mix(vec3f(1.53,.81,1.28),clarity,select(.0,.731,mode.sea.x>.1)));
   let trans=absorption*(1.-.52*edge*smoothstep(.2,1.45,mediumLength));
   let aquatic=smoothstep(.04,.31,(bedColor.g-bedColor.r)/(.03+bedColor.g));
   let pigment=mix(vec3f(.923,.781,.469),vec3f(1.243,1.198,.619),aquatic);

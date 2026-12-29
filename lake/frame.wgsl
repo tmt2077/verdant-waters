@@ -138,3 +138,27 @@ fn lantern(uv:vec2f,t:f32)->f32{
   let b=textureSampleLevel(waves,tiled,vec2f(.0671*uv.x+.157*uv.y,.157*uv.x-.0671*uv.y)+.046*(a.rg-.5)-vec2f(.0059,.0011)*t,1.6);
   return smoothstep(.329,.695,.557*a.b+.443*b.b);
 }
+
+// Chromatic receiver footprints. Apply Snell's tangential invariant to
+// three effective bands of the sun after the green ray has been traced.
+// In a flat area each location has unit power in all three bands, so no
+// colour shift occurs. Shadowing and the finite solar disc precede this.
+fn sunShift(horizontal:vec2f,n:f32)->vec2f{
+  return horizontal*inverseSqrt(max(.041,n*n-dot(horizontal,horizontal)));
+}
+fn prism(q:vec2f,mid:f32,h:f32,dist:f32)->vec3f{
+  let incoming=transmittedSun().xz*1.333;
+  let center=sunShift(incoming,1.333);
+  let visibility=(1.-smoothstep(6.7,21.,dist))*smoothstep(.091,.52,h)*
+     (1.-smoothstep(2.88,6.1,h));
+  // Resolve sub-texel dispersion at the rim of a fold. The separation
+  // has a display gain to survive the filtered WebGPU reconstruction.
+  let depth=min(h,3.13)*2.73;
+  let red=focusing(focusedAt(q+depth*(sunShift(incoming,1.3291)-center)).rgb,h);
+  let blue=focusing(focusedAt(q+depth*(sunShift(incoming,1.3419)-center)).rgb,h);
+  let energy=vec3f(red,mid,blue);
+  let ridge=smoothstep(1.051,2.47,max(red,max(mid,blue)));
+  let gray=dot(energy,vec3f(.239,.641,.12));
+  let color=(energy-gray)*(.78*visibility*ridge);
+  return color*inverseSqrt(1.+6.47*dot(color,color));
+}

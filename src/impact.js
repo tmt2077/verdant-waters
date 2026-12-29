@@ -11,7 +11,8 @@ export function blankWaterfall(device){
   const column=device.createTexture({size:[1,1,2],format:'rgba16float',usage:T.TEXTURE_BINDING});
   const blank=device.createBuffer({size:1600,usage:B.UNIFORM|B.STORAGE});
   return {grid:zero,normal:zero,strike:zero,column,events:blank,params:blank,particles:blank,sheets:blank,seeds:blank,packets:blank,rise:blank,rect:new Float32Array(4),
-    layers:zero,mass:zero,amount:0,ready:false,cols:0,rows:0};
+    layers:zero,mass:zero,amount:0,ready:false,cols:0,rows:0,
+    destroy(){zero.destroy();column.destroy();blank.destroy()}};
 }
 async function inflate(b){
  const raw=new Uint8Array(b);
@@ -60,15 +61,14 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
   const array=n=>device.createBuffer({size:Math.max(32,n),usage:B.STORAGE|B.COPY_DST});
   const frame=new Float32Array(width*height*4),points=new Float32Array(maxParticles*8);
   const ids=new Float32Array(maxParticles),fx=new Float32Array(maxParticles*4);
-  const shape=new Float32Array(head.width*head.height*8);
-  const contour=shape.subarray(0,shape.length/2),flow=shape.subarray(shape.length/2);
   const incoming=new Float32Array(frame.length),bursts=new Float32Array(frame.length);
   const rise=array(frame.byteLength);
   const headDrops=new Float32Array(head.maxParticles*8),headIds=new Float32Array(head.maxParticles);
   const fronts=whitecaps(device,sequence);
   const emitter=splashEmitter(device,pool,mobile);
   const values=array(frame.byteLength),particles=array(points.byteLength),seeds=array(ids.byteLength),events=array(fx.byteLength);
-  const upperData=array(shape.byteLength),loads=array(incoming.byteLength);
+  const upperData=array(head.sectionBytes),loads=array(incoming.byteLength);
+  const streamSection=head.sectionStream((at,bytes)=>device.queue.writeBuffer(upperData,at,bytes));
   const params=device.createBuffer({size:96,usage:B.UNIFORM|B.COPY_DST});
   const rect=new Float32Array([xMin,zMin,1/(xMax-xMin),1/(zMax-zMin)]);
   const data=new Float32Array([...rect,width,height,dx,dz,1,particleSeparation,0,0,0,0,1,1,head.xMin,head.yMin,1/(head.xMax-head.xMin),1/(head.yMax-head.yMin),mesh.n,inlet.nx,inlet.ny,inlet.mesh.n]);
@@ -79,8 +79,9 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
     {buffer:params},{buffer:values},grid.createView(),normal.createView(),{buffer:upperData},column.createView(),{buffer:loads},strike.createView(),{buffer:rise}
   ].map((resource,binding)=>({binding,resource}))});
   const splat=skinSurface(device,mobile,particles,params,sequence,rise);
+  let closed=false;
   const issue=await device.popErrorScope();
-  if(issue)throw Error('瀑布流场编译失败。'+issue.message);
+  if(issue){destroy();throw Error('瀑布流场编译失败。'+issue.message);}
   // The domain ends in a short open outflow, where reflected energy
   // from the cropped bathymetry otherwise builds up into a standing wave.
   // Use a sponge on the outgoing free-surface mode. Keep the unfiltered
@@ -117,7 +118,17 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
     }
     return 0;
   }
+  // Release the private buffers only after the owner has switched all views.
+  function destroy(){
+    if(closed)return;
+    closed=true;
+    for(const resource of [grid,normal,column,strike,rise,values,particles,seeds,
+      events,upperData,loads,params,fronts.buffer,emitter.buffer,mesh.buffer,
+      inlet.mesh.buffer,inlet.field])resource.destroy();
+    splat.destroy();
+  }
   function update(enc,cam,t){
+    if(closed)return;
     const clip=splat.box(cam);
     const upper=splat.box(cam,true);
     const mask=(clip?1:0)|(upper?2:0);
@@ -137,7 +148,8 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
         frame[i+3]=Math.min(1.,frame[i+3]+.296*bursts[i+3]);
         if(frame[i]>crest)crest=frame[i];
       }
-      const spume=head.sample(t,contour,flow,incoming,upper?headDrops:null,headIds);
+      // Particle paths and incident momentum remain available to the CPU.
+      const spume=head.sample(t,null,null,incoming,upper?headDrops:null,headIds);
       if(upper){
         points.set(headDrops.subarray(0,spume*8),bottom*8);
         ids.set(headIds.subarray(0,spume),bottom);
@@ -157,7 +169,7 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
       queue.writeBuffer(values,0,frame);
       queue.writeBuffer(rise,0,bursts);
       queue.writeBuffer(loads,0,incoming);
-      queue.writeBuffer(upperData,0,shape);
+      streamSection(t);
       if(amount){
         queue.writeBuffer(seeds,0,ids,0,amount);
         queue.writeBuffer(events,0,fx,0,amount*4);
@@ -173,7 +185,7 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
     sample.dispatchWorkgroups(Math.ceil(Math.max(width,head.width)/8),Math.ceil(Math.max(height,head.height)/8));sample.end();
     if(data[10])splat.render(enc,bottom,cam);
   }
-  return {update,heightAt,inlet,grid,normal,column,strike,params,particles,roll,rise,mesh,sheets:fronts.buffer,seeds,events,packets:emitter.buffer,rect,ready:true,
+  return {update,destroy,heightAt,inlet,grid,normal,column,strike,params,particles,roll,rise,mesh,sheets:fronts.buffer,seeds,events,packets:emitter.buffer,rect,ready:true,
     cols:(width-1)*mesh.n,rows:(height-1)*mesh.n,layers:splat.layers,mass:splat.mass,sequence,emitter,head,
     get amount(){return amount},get window(){return data.slice(12)},get bottom(){return bottom},
     get status(){return {time,crest,duration:sequence.duration,amount,bottom,jet:amount-bottom,...emitter.info}}};
@@ -305,7 +317,75 @@ struct Domain {
 @group(0) @binding(1) var<storage, read> values:array<vec4f>;
 @group(0) @binding(2) var surface:texture_storage_2d<rgba16float,write>;
 @group(0) @binding(3) var waves:texture_storage_2d<rgba16float,write>;
-@group(0) @binding(4) var<storage,read> section:array<vec4f>;
+// RHF1 keyframes are uploaded once per source interval. Reconstruct the
+// sheet along its measured velocity field using the same two-sided
+// characteristic transport as decodeHead.sample().
+struct Section { clock:vec4f, metric:vec4f, words:array<u32> }
+struct SheetCell { geometry:vec4f, flow:vec4f }
+@group(0) @binding(4) var<storage,read> section:Section;
+fn sheetAt(index:u32)->SheetCell{
+  let j=index*3u;
+  let a=section.words[j];let b=section.words[j+1];let c=section.words[j+2];
+  let faces=vec2f(f32(a&65535u),f32(a>>16u))/16384.-18.5;
+  let thickness=f32(b&65535u)/65535.;
+  let split=f32((b>>16u)&255u)/255.;
+  let vx=f32(bitcast<i32>(b)>>24u)/42.;
+  let vy=f32(bitcast<i32>(c<<16u)>>16u)/2048.;
+  let vz=f32(bitcast<i32>(c<<8u)>>24u)/42.;
+  let cover=f32(c>>24u)/255.;
+  return SheetCell(vec4f(faces,thickness,split),vec4f(vx,vy,vz,cover));
+}
+fn sheetBilinear(base:u32,size:vec2u,point:vec2f)->SheetCell{
+  let p=clamp(point,vec2f(0.),vec2f(size)-1.00001);
+  let k=min(vec2u(p),size-2u);
+  let uv=p-vec2f(k);
+  let w=vec4f(1.-uv.x,uv.x,1.-uv.x,uv.x)*vec4f(1.-uv.y,1.-uv.y,uv.y,uv.y);
+  let index=base+k.y*size.x+k.x;
+  let a=sheetAt(index);let b=sheetAt(index+1u);
+  let c=sheetAt(index+size.x);let d=sheetAt(index+size.x+1u);
+  return SheetCell(a.geometry*w.x+b.geometry*w.y+c.geometry*w.z+d.geometry*w.w,
+                   a.flow*w.x+b.flow*w.y+c.flow*w.z+d.flow*w.w);
+}
+fn sheetLayer(id:vec2u,size:vec2u,slot:u32)->SheetCell{
+  let cells=size.x*size.y;
+  let at=slot*cells;let next=(slot^1u)*cells;
+  let index=id.y*size.x+id.x;
+  let a=sheetAt(at+index);let q=section.clock.x;
+  if(q==0.){return a;}
+  let b=sheetAt(next+index);
+  if(a.flow.w==0.&&b.flow.w==0.&&(id.x<2u||id.x+2u>=size.x)){return a;}
+  let metric=section.metric;
+  let y=metric.w+(f32(id.y)+.5)*metric.y;
+  let free=clamp((4.52-y)/.32,0.,1.);
+  let g=9.80665*free;
+  let tl=q*metric.z*free;let tr=(1.-q)*metric.z*free;
+  let u=mix(a.flow.xy,b.flow.xy,q);
+  let l=sheetBilinear(at,size,vec2f(id)-tl*(u+vec2f(0.,.5*g*tl))/metric.xy);
+  let r=sheetBilinear(next,size,vec2f(id)+tr*(u-vec2f(0.,.5*g*tr))/metric.xy);
+  let cover=mix(l.flow.w,r.flow.w,q);
+  let w=q*(r.flow.w+.08)/(cover+.08);
+  let dz=(1.-w)*tl*l.flow.z-w*tr*r.flow.z;
+  let faces=mix(l.geometry.xy,r.geometry.xy,w)+dz;
+  let thick=mix(l.geometry.z,r.geometry.z,q);
+  let split=mix(l.geometry.w,r.geometry.w,w);
+  let velocity=mix(l.flow.xyz-vec3f(0.,g*tl,0.),r.flow.xyz+vec3f(0.,g*tr,0.),w);
+  return SheetCell(vec4f(faces,thick,split),vec4f(velocity,cover));
+}
+fn sheetSample(id:vec2u,size:vec2u)->SheetCell{
+  var a=sheetLayer(id,size,u32(section.clock.z));
+  a.geometry.z=min(a.geometry.z,max(0.,a.geometry.x-a.geometry.y));
+  let weight=section.clock.y;
+  if(section.clock.w>=0.){
+    let b=sheetLayer(id,size,u32(section.clock.w));
+    let total=mix(a.flow.w,b.flow.w,weight);
+    let w=weight*(b.flow.w+.055)/(total+.055);
+    let thick=mix(a.geometry.z,b.geometry.z,weight);
+    a.geometry=mix(a.geometry,b.geometry,w);
+    a.geometry.z=min(thick,max(0.,a.geometry.x-a.geometry.y));
+    a.flow=vec4f(mix(a.flow.xyz,b.flow.xyz,w),total);
+  }
+  return a;
+}
 @group(0) @binding(5) var column:texture_storage_2d_array<rgba16float,write>;
 @group(0) @binding(6) var<storage,read> incoming:array<vec4f>;
 @group(0) @binding(7) var loadMap:texture_storage_2d<rgba16float,write>;
@@ -320,9 +400,9 @@ fn recover(@builtin(global_invocation_id) id:vec3u){
   let q=vec2i(id.xy);
   let curtain=textureDimensions(column);
   if(all(id.xy<curtain)){
-    let j=id.y*curtain.x+id.x;
-    textureStore(column,q,0,section[j]);
-    textureStore(column,q,1,section[j+curtain.x*curtain.y]);
+    let sample=sheetSample(id.xy,curtain);
+    textureStore(column,q,0,sample.geometry);
+    textureStore(column,q,1,sample.flow);
   }
   if(any(q>=vec2i(domain.cells.xy))){return;}
   let stride=i32(domain.cells.x);
@@ -481,7 +561,7 @@ function skinSurface(device,mobile,particles,params,field,rise){
     pass.setPipeline(surface);pass.setBindGroup(0,group);pass.draw(6,count);
     pass.setPipeline(volume);pass.draw(6,count);pass.end();
   }
-  return {layers,mass,render,box};
+  return {layers,mass,render,box,destroy(){layers.destroy();mass.destroy();z.destroy();camera.destroy()}};
 }
 export const overturning=/* wgsl */ `// FLIP cache in world coordinates. Wet cells feed back into the shallow
 // column solver. Overturned sheets live on a separate 3-D particle surface.

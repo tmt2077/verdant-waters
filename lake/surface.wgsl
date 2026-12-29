@@ -63,17 +63,17 @@ fn vaporColumn(p:vec3f)->f32{
     let t=f.eye.w;
     for(var i=0;i<steps;i++){
       let s=(f32(i)+.5+.72*dither)/f32(steps);
-      let down=ray.y<0.;
-      let w=select(.53+.94*s,1.47-.94*s,down);
-      let u=select(s*(.53+.47*s),s*(1.47-.47*s),down);
+      let skew=.47*(2.*smoothstep(-.087,.087,ray.y)-1.);
+      let w=1.+skew*(2.*s-1.);
+      let u=s*(1.+skew*(s-1.));
       let r=mix(start,end,u);
       let x=eye+r*ray;
       let air=humidityAt(x);
       if(air.x<.011){continue;}
       let height=x.y;
-      let radius=length(x.xz*vec2f(.78,1.));
-      let bank=smoothstep(6.6,19.3,radius);
-      let farBank=1.-smoothstep(31.,49.,radius);
+      let leeSide=x.z-.21*x.x;
+      let bank=smoothstep(4.4,21.,-leeSide+.42*abs(x.x)+2.13*air.y);
+      let farBank=smoothstep(-48.,-32.,x.z);
       let lee=spot((x.xz-vec2f(-1.17,-4.21))/vec2f(4.4,3.65));
       let opening=smoothstep(-11.44,5.81,x.x);
       let gap=spot((x.xz-vec2f(1.2,-20.9))/vec2f(12.22,8.43));
@@ -134,16 +134,16 @@ fn vaporColumn(p:vec3f)->f32{
     let solar=x.xz-x.y*f.sun.xz/f.sun.y;
     let gap=spot((solar-vec2f(-6.14,-24.3))/vec2f(3.66,7.34));
     let edge=spot((solar-vec2f(2.16,-34.22))/vec2f(2.36,6.61));
-    let beam=spot((solar-vec2f(-1.16,-25.52))/vec2f(.79,4.98));
+    let beam=spot((solar-vec2f(-1.16,-25.52))/vec2f(2.24,5.36));
     let slats=volume(vec3f(solar*.087,x.y*.012));
     let shafts=smoothstep(.267,.761,.45*slats.g+.55*slats.r);
     let distant=spot((x.xz-vec2f(-5.174,-29.))/vec2f(14.8,15.1))*bell((x.y-5.99)*.25);
     let scattering=distant*.001247+shaft*.00117+(.00018+.00138*rim)*exp(-x.y*.046)+
-      (.00241*gap+.00239*edge+.00234*beam+.00024*shafts)*smoothstep(1.9,6.2,x.y)*(.51+1.067*shafts);
+      (.00241*gap+.00239*edge+.00234*beam+.00024*shafts)*smoothstep(1.9,6.2,x.y)*(1.013+.0106*shafts);
     let humid=smoothstep(1.32,3.94,x.y);
     let east=smoothstep(-11.42,5.28,x.x);
     let crepuscular=smoothstep(.24,.737,slats.g*.643+slats.r*.357);
-    let heightProfile=mix(.142+.75*east,.893+.259*east,humid)*(.634+.76*crepuscular);
+    let heightProfile=mix(.142+.75*east,.893+.259*east,humid)*(.976+.0076*crepuscular);
     pale+=vec3f(.634,.724,.82)*sunFast(x)*scattering*heightProfile;
   }
   let haze=pale*reach/16.*f.tune.z;
@@ -159,7 +159,7 @@ fn steam(p:vec3f,ray:vec3f,t:f32)->vec3f{
   let b=noise(u*.432+a*.15-.0081*t);
   let wisps=smoothstep(.234,.794,.3*v+.41*a+.29*b);
   let open=spot((q-vec2f(2.1,-26.))/vec2f(31.,17.));
-  let rim=smoothstep(5.,17.,length(q*.85));
+  let rim=smoothstep(4.,18.,.33*abs(q.x)-q.y+4.1*(v-.5));
   let body=smoothstep(2.05,10.56,-q.y+v*2.31);
   let turbulence=volume(vec3f(q.x*.234-.019*t,q.y*.17,.028*t)).gb;
   let granular=volume(vec3f(q.x*.89-.061*t,q.y*.484,.017*t)).bg;
@@ -185,12 +185,12 @@ fn steam(p:vec3f,ray:vec3f,t:f32)->vec3f{
   let layer=smoothstep(6.4,10.4,-q.y);
   let upperAir=layer*(1.-smoothstep(13.7,20.47,-q.y));
   let streak=.873+.348*smoothstep(.342,.756,.54*turbulence.g+.46*wisp.r);
-  let arc=spot((q-vec2f(.13,-8.613))/vec2f(2.09,6.421));
-  let steamLit=arc*sunward*(.453+.677*drift.g);
+  let cloudBreak=smoothstep(.291,.83,.62*coolAir.b+.38*drift.r);
+  let steamLit=cloudBreak*upperAir*sunward*(.386+.544*drift.g);
   let lightPath=(1.32+.43*pockets)*(1.-.762*sunward+1.789*sunlight+.644*steamLit)*pulses*(.789+.361*shadowEdge)*streak;
-  let diffusion=smoothstep(10.7,26.1,length(q))*smoothstep(.045,.307,-ray.y+.13);
+  let diffusion=smoothstep(8.9,28.,-q.y+.22*abs(q.x)+5.*(coolAir.g-.5))*smoothstep(.045,.307,-ray.y+.13);
   let field=humidityAt(p+vec3f(.0,.217,.0));
-  let resident=clamp(.489+.601*field.x+.169*field.y,.29,1.377);
+  let resident=clamp(.339+.692*field.x+.174*field.y+.19*cloudBreak,.29,1.236);
   return light*mix(thickness,.481,diffusion*.149)*along*blend*f.tune.y*shimmer*lightPath*(1.+upperAir*.339)*resident;
 }
 fn tintBelow(c:vec3f,dist:f32,depthY:f32)->vec3f{
@@ -222,31 +222,39 @@ fn suspended(eye:vec3f,ray:vec3f,d:f32)->vec3f{
   return flecks;
 }
 fn submerged(eye:vec3f,ray:vec3f,d:f32,j:f32,c:vec3f)->vec3f{
-  let reach=min(19.,d);
+  let reach=min(21.,d);
   let light=transmittedSun();
-  let cosTheta=dot(light,ray);
-  let phase=.67+1.29*pow(max(.0,cosTheta),3.2);
-  let steps=24;
-  let dl=reach/f32(steps);
-  let origin=projectedSkin(eye);
-  let span=ray.xz-ray.y*(light.xz/light.y);
-  var sum=0.;
-  var s=dl*(.276+.448*j);
-  for(var i=0;i<steps;i++){
-    let q=origin+s*span;
-    let h=max(.0,-eye.y-s*ray.y);
-    let rays=focusedAt(q);
-    let spread=focusing(rays.rgb,h+.47);
-    let v=powerPeak(spread);
-    let veil=lantern(q,f.eye.w);
-    let shaft=smoothstep(.273,.928,veil);
-    let bundle=(.057+.92*shaft*shaft)*(.139+.243*spread+1.69*v);
-    let open=.03+.97*rays.a;
-    sum+=bundle*open*exp(-.182*h-.143*s);
-    s+=dl;
+  let mu=clamp(dot(light,ray),-1.,1.);
+  let phase=.8556*inverseSqrt(pow(max(.33,1.1444-.76*mu),3.));
+  let count=14;
+  let dl=reach/f32(count);
+  let ext=vec3f(.343,.149,.142);
+  var path=0.;
+  var haze=vec3f(0.);
+  var density=1.;
+  for(var i=0;i<count;i++){
+    let s=(f32(i)+.435+.13*j)*dl;
+    let p=eye+s*ray;
+    let q=projectedSkin(p);
+    let h=max(.0,-p.y);
+    let lightField=focusedAt(q);
+    let cloud=volume(p*vec3f(.032,.074,.027)+f.eye.w*vec3f(.0012,-.0007,.0021));
+    let silt=smoothstep(.193,.779,.536*cloud.r+.464*cloud.b);
+    density=.806+.56*silt+.174*smoothstep(1.8,4.6,h);
+    let gate=volume(vec3f(q*.023,.47+.002*f.eye.w));
+    let wide=.146+1.321*smoothstep(.387,.607,.41*gate.r+.59*gate.g);
+    let fine=.01*(focusing(lightField.rgb,h+.47)-1.);
+    let penumbra=.467+.533*lightField.a;
+    let depthLight=exp(-.193*h);
+    let shaft=(.49+.53*phase)*wide*penumbra*depthLight*(1.+fine);
+    let base=mix(vec3f(.002,.131,.157),vec3f(.006,.133,.104),silt);
+    let segment=density*dl;
+    let atten=exp(-ext*(path+.5*segment));
+    haze+=atten*(base*ext*exp(-.088*h)+vec3f(.0181,.0263,.0249)*shaft)*segment;
+    path+=segment;
   }
-  let glow=vec3f(.026,.046,.041)*(phase*dl*sum);
-  return tintBelow(c,d,-eye.y)+glow+suspended(eye,ray,d);
+  let trans=exp(-ext*(path+max(.0,d-reach)*density));
+  return (c*trans+haze)*f.water.rgb+suspended(eye,ray,d);
 }
 fn wake(p:vec2f)->vec4f{
   var g=vec2f(0.);
@@ -509,18 +517,25 @@ fn airWater(uv:vec2f,P:vec3f,ray:vec3f,d:f32,object:vec4f,below:bool)->vec3f{
     // Fade the colour of the mineral layer with the available path length.
     let shortReach=1.-smoothstep(.118,.673,dist);
     through=mix(through,shallowLayer,shortReach*.914);
-    let lengthToReflector=min(6.3,max(0.,mirrored.a)/max(.114,dRay.y));
-    if(lengthToReflector>.417&&length(P.xz)<11.4&&dRay.y>.02){
+    // Integrate the return path through the same moving vapour as the
+    // incoming ray. The ray ends at the reflector or the top of the mist.
+    // No lake-centred radius or per-boat clip is involved.
+    let rise=max(.064,dRay.y);
+    let lengthToReflector=min(6.3,min(max(.0,4.57-P.y),max(0.,mirrored.a-P.y))/rise);
+    let throughAir=smoothstep(.0,.56,lengthToReflector)*smoothstep(-.017,.119,dRay.y);
+    if(throughAir>.0&&f.tune.y>.0){
       let ds=lengthToReflector/6.;
       var optical=0.;
       for(var k=0;k<6;k++){
-        let at=P+dRay*(f32(k)+.52)*ds;
+        let at=P+dRay*(f32(k)+.5)*ds;
         optical+=vaporColumn(at);
       }
-      // Colder water from the deep spring produces less evaporation.
+      // The projected width of fine curls decays continuously. Across
+      // the far shore the direct path has already collected most of the haze.
       let heat=1.-.753*vent-.133*silt;
-      let density=optical*ds*.142*heat*f.tune.y;
-      let coldAir=vec3f(1.157,1.109,1.043);
+      let reach=1./(1.+.0037*d*d);
+      let density=optical*ds*(.039+.116*reach)*heat*throughAir*f.tune.y;
+      let coldAir=mix(vec3f(.547,.683,.792),vec3f(1.157,1.109,1.043),.319+.681*reach);
       let lift=smoothstep(.267,.691,warmRipples.x);
       mirror=mix(coldAir,mirror,exp(-density*(.883+.289*lift)));
     }

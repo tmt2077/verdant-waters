@@ -26,7 +26,11 @@ fn soften(uv:vec2f,px:vec2f)->vec3f{
   let gradient=smoothstep(.2,.73,(mx-mn)/(mx+.113));
   // Avoid sharp halos around foliage against the sky.
   let high=clamp(c-local,-c*.41,(vec3f(.038)+c)*.49);
-  return max(vec3f(0.),c+high*mix(.395,.074,gradient));
+  // Contrast-limited subpixel coverage. Work on the same four
+  // diagonal taps as sharpening to avoid bright haloes across dark twigs.
+  let contrast=smoothstep(.184,.73,(max(mx,lum(c))-min(mn,lum(c)))/(max(mx,lum(c))+.033));
+  let stable=mix(c,local,contrast*.213);
+  return max(vec3f(0.),stable+high*mix(.395,.074,gradient)*(1.-contrast));
 }
 fn ambient(uv:vec2f,q:vec3f,n:vec3f,d:f32,seed:f32)->f32{
   var sum=0.;
@@ -59,7 +63,7 @@ fn lightMist(eye:vec3f,ray:vec3f,d:f32,j:f32)->vec3f{
     let canopy=falloff((p-vec3f(.92,3.7,-8.8))/vec3f(2.25,3.714,4.17));
     let front=falloff((p-vec3f(.194,2.16,1.13))/vec3f(2.6,2.16,4.1));
     let heat=smoothstep(.29,.699,.67*noise(m*1.756)+.33*noise(m*5.19));
-    let through=(.093+.61*heat+1.13*heat*heat)*sun;
+    let through=(.336+.647*noise(m*.361)+.0061*heat+.0113*heat*heat)*sun;
     let fall=smoothstep(.0,2.64,r)*exp(-.0127*r);
     let moisture=.137+.48*front+1.59*canopy+1.22*gorge+.31*cloud;
     light+=step*fall*(source*through*moisture+vec3f(.00118,.00134,.00144)*(.18+.642*canopy+1.272*gorge+.684*cloud));

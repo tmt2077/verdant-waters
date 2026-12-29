@@ -12,8 +12,11 @@ function axis(a){
 }
 const GAS=2,FILM=3;
 export function respiration(bead,ring,voice,clear){
-  let seed=0x2938a407;
-  const rnd=()=>{seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296};
+  const seed=0x2938a407;
+  function streamRandom(value){
+    return ()=>{value=(Math.imul(1664525,value)+1013904223)>>>0;return value/4294967296};
+  }
+  const rnd=streamRandom(seed);
   const sym=()=>rnd()*2-1;
   let now=0,last=-1,immersed=false,inlet=null,source=null,autoAt=Infinity,manualAt=0;
   let eye=null,dir=[0,0,-1],speed=0,entry=0;
@@ -46,27 +49,29 @@ export function respiration(bead,ring,voice,clear){
   function open(point){
     return !clear||clear(point[0],point[1],point[2],.018);
   }
-  function release(force,aim,entering=false){
+  function release(force,aim,entering=false,loud=false){
     if(!eye||!immersed)return false;
-    const loud=!!aim;
     const power=clamp(force,.14,1.2);
     const duration=entering?.247+min(.241,speed*.06):.227+power*.349+rnd()*.209;
     packet={start:now,until:now+duration,next:now,aim,power,entering,
-            remain:min(117,Math.round((entering?46:14)+power*61)),side:sym()*.183,
+            remain:min(73,Math.round((entering?27:11)+power*47)),side:sym()*.113,
             angle:rnd()*2*PI,spin:(rnd()<.5?-1:1)*(2.4+1.9*rnd()),pulse:rnd()*PI};
-    if(!entering&&voice)voice(power,mouthPoint(aim||source?.dir||dir));
+    packet.random=streamRandom((rnd()*4294967296)>>>0);
+    if(!entering&&voice)voice(power,mouthPoint());
     autoAt=now+duration+(loud?3.61:2.46)+rnd()*2.98;
     return true;
   }
   function exhale(aim=null,power=.94){
     if(!immersed||now<manualAt)return false;
     manualAt=now+.316;swum=0;
-    return release(power,valid(aim)?axis(aim):(source?.dir||dir).slice());
+    return release(power,valid(aim)?axis(aim):null,false,true);
   }
-  function mouthPoint(d){
+  function mouthPoint(){
     if(source&&now-source.stamp<.135)return source.point.slice();
-    const reach=.086;
-    return [eye[0]+reach*d[0],min(-.049,eye[1]-.096+reach*d[1]),eye[2]+reach*d[2]];
+    // The lips move with the head even if the player taps to one side.
+    const xz=hypot(dir[0],dir[2])||1;
+    const forward=.060+.092*dir[1]/xz;
+    return [eye[0]+forward*dir[0],min(-.016,eye[1]+.060*dir[1]-.092*xz),eye[2]+forward*dir[2]];
   }
   function observe(real,clock) {
     if(source&&now-source.stamp>=.135)source=null;
@@ -103,45 +108,75 @@ export function respiration(bead,ring,voice,clear){
     const x=p[0]+.195*front[0],z=p[2]+.195*front[2];
     if(!inlet||hypot(x-inlet[0],z-inlet[1])>.132)inlet=[x,z,0,0];
   }
+  function neck(a,d,rnd){
+    // A narrow channel often trails a larger pocket at the lips. Let the
+    // faster lobe reach it under its own velocity, sharing the volume and
+    // impulse of a single emission until the contact solver takes over.
+    const q=.041+.157*rnd(),r=a.r;
+    const one=r*cbrt(1-q),two=r*cbrt(q),gap=(one+two)*(1.014+.179*rnd());
+    const speed=.087+.064*rnd();
+    const size=gap*(1-q),impulse=speed*(1-q);
+    const small=bead(a.x-d[0]*size,a.y-d[1]*size,a.z-d[2]*size,
+      a.vx+d[0]*impulse,a.vy+d[1]*impulse,a.vz+d[2]*impulse,two,
+      GAS,0,a.alpha,lifeAt(a.y,two),true);
+    if(!small)return;
+    a.x+=d[0]*gap*q;a.y+=d[1]*gap*q;a.z+=d[2]*gap*q;
+    a.vx-=d[0]*speed*q;a.vy-=d[1]*speed*q;a.vz-=d[2]*speed*q;
+    a.r=a.rest=one;a.origin=a.y;
+    small.tracer=small.airway=true;small.origin=small.y;small.rest=two;
+    small.next=.134;small.vibrate=.63;small.wake=a.wake+.19;
+    small.gust=a.gust;small.relax=a.relax=.004;
+  }
   function spawn(b) {
-    const f=clamp((now-b.start)/(b.until-b.start)),d=b.aim||source?.dir||dir;
-    const p=mouthPoint(d);
+    const rnd=b.random,sym=()=>rnd()*2-1;
+    const f=clamp((b.next-b.start)/(b.until-b.start)),d=b.aim||source?.dir||dir;
+    const p=mouthPoint();
     const xz=hypot(d[0],d[2])||1,rx=-d[2]/xz,rz=d[0]/xz;
     const si=sin(b.angle),co=cos(b.angle);
-    const heavy=rnd()<.073+b.power*.162;
-    const jet=(.58+.91*b.power)*(.69+.62*rnd())*(.79+.317*sin(b.pulse+f*PI*3.41));
-    const reach=b.entering?.109+.191*rnd():.048+.037*rnd();
-    const spread=b.entering?.038+rnd()*.18:.0018+rnd()*.017;
-    p[0]+=reach*d[0]+rx*spread*co;
-    p[1]=min(-.027,p[1]+reach*d[1]+spread*si);
-    p[2]+=reach*d[2]+rz*spread*co;
+    // The jet pinches into a few uneven pockets. Faster trailing bubbles
+    // overtake the leading edge while the opening is under pressure.
+    const pulse=.5+.5*sin(f*PI*(4.94+.54*b.power)+b.pulse);
+    const push=(.7+.41*pulse)*(.78+.25*smooth(f*18))*(1.-.31*smooth((f-.78)*4.55));
+    const first=!b.started;
+    const heavy=first||rnd()<.066+.155*b.power*(.44+.87*pulse);
+    const jet=(.82+1.042*b.power)*(.84+.377*rnd())*push;
+    const reach=b.entering?.078+.206*rnd():.0037+.015*rnd();
+    const spread=b.entering?.021+rnd()*.154:.0017+rnd()*.0074;
+    const lip=b.side*.019+.0038*sin(b.pulse+10.04*f);
+    p[0]+=reach*d[0]+rx*(lip+spread*co);
+    p[1]=min(-.017,p[1]+reach*d[1]+spread*si);
+    p[2]+=reach*d[2]+rz*(lip+spread*co);
     if(!open(p))return;
-    const small=.00041+.00266*rnd()**1.62;
-    const r=heavy?(.00324+.00613*rnd()**1.41)*(.661+.463*b.power):small;
-    const radial=(.13+.177*rnd())*co+b.side+.12*sin(b.pulse+10.4*f);
-    const vx=d[0]*jet+radial*rx+motion[0]*.62;
-    const vz=d[2]*jet+radial*rz+motion[2]*.62;
-    const vy=d[1]*jet*.54+.19*si+motion[1]*.29+(.118+sym()*.087);
-    const a=bead(...p,vx,vy,vz,r,GAS,0,.828+.149*rnd(),lifeAt(p[1],r),true);
+    const small=.00043+.00256*rnd()**1.84;
+    const large=(.00357+.00607*rnd()**1.69)*(.681+.396*b.power);
+    const r=heavy?(first?max(.00465,large):large):small;
+    const radial=(.071+.152*rnd())*co+b.side+.179*sin(b.pulse+9.1*f);
+    const vx=d[0]*jet+radial*rx+motion[0]*.73;
+    const vz=d[2]*jet+radial*rz+motion[2]*.73;
+    const vy=d[1]*jet*.74+.121*si+motion[1]*.37+(.154+.056*sym());
+    const a=bead(...p,vx,vy,vz,r,GAS,0,.879+.117*rnd(),lifeAt(p[1],r),true);
     if(!a)return;
-    a.tracer=true;a.origin=p[1];a.rest=r;a.next=.081+.033*rnd();
-    if(heavy||rnd()<.097){
-      const tails=heavy?1+Math.floor(3.41*rnd()):1;
+    a.tracer=a.airway=true;a.origin=p[1];a.rest=r;a.next=.078+.043*rnd();
+    a.vibrate=heavy?.46+.41*rnd():.27*rnd();a.relax=.01;
+    a.wake=b.angle;a.gust=(.52+.54*pulse)*b.power;
+    b.started=true;
+    if(heavy&&!b.entering&&(first||rnd()<.416))neck(a,d,rnd);
+    if(heavy||rnd()<.121){
+      const tails=heavy?1+Math.floor(2.54*rnd()):1;
       for(let j=0;j<tails;j++){
-        const tx=rx*sym(),tz=rz*sym();
-        const dist=r*(.26+1.137*rnd());
-        const spread=.093+.184*rnd(),t=.053+.083*rnd();
-        const w=.00036+.00084*rnd()**2;
-        const drop=bead(p[0]+tx*dist,p[1]+sym()*dist,p[2]+tz*dist,
-          vx*(1.-t)+spread*tx,vy*(1.-t)+.037*sym(),vz*(1.-t)+spread*tz,
-          w,GAS,.006+rnd()*.042,.626+.33*rnd(),lifeAt(p[1],w),true);
-        if(drop){
-          drop.tracer=true;drop.origin=drop.y;drop.rest=w;drop.next=.097*sym()+.144;
+        const tx=rx*sym(),tz=rz*sym(),dist=r*(.763+1.149*rnd());
+        const spread=.128+.182*rnd(),lag=.108+.142*rnd();
+        const w=.00036+.00114*rnd()**1.69;
+        const tail=bead(p[0]+tx*dist,p[1]+sym()*dist,p[2]+tz*dist,
+          vx*(1.-lag)+spread*tx*.67,vy*(1.-lag)+.052*sym(),vz*(1.-lag)+spread*tz*.67,
+          w,GAS,.003+rnd()*.019,.668+.31*rnd(),lifeAt(p[1],w),true);
+        if(tail){
+          tail.tracer=tail.airway=true;tail.origin=tail.y;tail.rest=w;tail.next=.147;
+          tail.relax=.038;tail.wake=b.angle+PI;tail.gust=b.power;
         }
       }
     }
-    // Unstable large pockets pinch into unequal volumes in the initial jet.
-    if(r>.00521&&jet*jet*r>.0036&&rnd()<.71)a.split=.081+rnd()*.173;
+    if(r>.00637&&jet*jet*r>.0092&&rnd()<.56)a.split=.105+rnd()*.174;
   }
   // Only emit air recently taken at the surface. Gills do not continuously
   // produce bubbles. Events originate at the skinned lip, with no voice.
@@ -188,57 +223,145 @@ export function respiration(bead,ring,voice,clear){
     d.vz=mix(d.vz,ambient[2]+.011*sin(d.seed),follow);
     d.x+=d.vx*h;d.z+=d.vz*h;
     d.y=ambient[0]+.04*d.r;
-    if(d.age>=d.end&&d.r>.00299)ring(d.x,d.z,.019+3.44*d.r);
+    // The first hole spreads outwards and leaves a few pinhead water
+    // droplets. These are ordinary water beads, never recursive gas emitters.
+    if(d.airway&&!d.burst&&d.r>.00341&&d.age>=.82*d.end){
+      d.burst=true;
+      ring(d.x,d.z,.011+5.88*d.r);
+      const n=1+Math.floor(rnd()*(d.r>.006?3:1.9));
+      for(let k=0;k<n;k++){
+        const yaw=d.seed+2.4*k+.133*sym(),r=d.r*(.053+.076*rnd()),rad=d.r*.68;
+        const travel=.064+.144*rnd(),x=cos(yaw),z=sin(yaw);
+        bead(d.x+x*rad,max(ambient[0]+r,.00041),d.z+z*rad,d.vx+travel*x,
+          .213+.429*rnd(),d.vz+travel*z,r,0,.006*k,.884,.22,true);
+      }
+    }
+    if(!d.airway&&d.age>=d.end&&d.r>.00299)ring(d.x,d.z,.019+3.44*d.r);
   }
   function lifeAt(y,r){return clamp(-y/max(.09,.81*terminal(r))+.58,.624,16);}
   function terminal(r){
     const v=sqrt(.0000728/max(.00017,r)+9.81*r);
     return min(.047+.242*(1.-exp(-1040*r)),v);
   }
-  function tick(dt) {
+  // Only the exhaled gas can interact here. Neither an oar splash nor a
+  // feeding fish spends this budget. Limit the contact set under rapid input.
+  const nearby=[];
+  function join(a,b){
+    const va=a.r**3,vb=b.r**3,weight=vb/(va+vb);
+    a.x=mix(a.x,b.x,weight);a.y=mix(a.y,b.y,weight);a.z=mix(a.z,b.z,weight);
+    a.vx=mix(a.vx,b.vx,weight);a.vy=mix(a.vy,b.vy,weight);a.vz=mix(a.vz,b.vz,weight);
+    a.origin=a.y;a.r=a.rest=cbrt(va+vb);a.end=max(a.end,a.age+lifeAt(a.y,a.r));
+    a.fused=(a.fused||0)+(b.fused||0)+1;
+    a.alpha=max(a.alpha,b.alpha);a.vibrate=min(1,.37+.751*sqrt(weight));
+    a.relax=a.age+.037;a.wake=b.wake;
+    if(a.r>.0079&&!a.split)a.split=a.age+.082+.067*rnd();
+    b.end=-1;
+  }
+  function collide(drops){
+    nearby.length=0;
+    for(const d of drops){
+      if(!d.airway||d.style!==GAS||d.r<.00094||d.age<d.relax||d.age>1.34||d.end<=d.age)continue;
+      for(let i=0;i<nearby.length;i++){
+        const a=nearby[i],r=a.r+d.r;
+        const dy=d.y-a.y;if(abs(dy)>=r)continue;
+        const dx=d.x-a.x;if(abs(dx)>=r)continue;
+        const dz=d.z-a.z,l2=dx*dx+dy*dy+dz*dz;if(l2>=r*r||l2<1e-11)continue;
+        const l=sqrt(l2),x=dx/l,y=dy/l,z=dz/l;
+        const u=d.vx-a.vx,v=d.vy-a.vy,w=d.vz-a.vz;
+        const closing=-(u*x+v*y+w*z);
+        if(closing<-.074&&l>r*.57)continue;
+        // Surface energy dominates gentle contacts. A glancing collision
+        // dimples the shared boundary before the two pockets recoil.
+        const weber=(u*u+v*v+w*w)*2*min(a.r,d.r)/.0000728;
+        if((weber<1.86&&closing>0||weber<3.74&&l<r*.913||l<r*.409)&&max(a.r,d.r)<.0103){
+          if(d.r>a.r)join(d,a);else join(a,d);
+        }else{
+          const impulse=clamp(.024+1.23*closing,.0,.38);
+          const weight=d.r**3/(d.r**3+a.r**3);
+          const j=impulse*weight,k=impulse-j;
+          d.vx+=k*x;d.vy+=k*y;d.vz+=k*z;
+          a.vx-=j*x;a.vy-=j*y;a.vz-=j*z;
+          const gap=1.01*r-l;
+          d.x+=(1-weight)*gap*x;d.y+=(1-weight)*gap*y;d.z+=(1-weight)*gap*z;
+          a.x-=weight*gap*x;a.y-=weight*gap*y;a.z-=weight*gap*z;
+          a.vibrate=d.vibrate=clamp(.27+.064*weber);
+          a.relax=a.age+.025;d.relax=d.age+.025;
+        }
+        nearby[i]=nearby[nearby.length-1];nearby.pop();break;
+      }
+      if(d.end>0&&d.age>=d.relax)nearby.push(d);
+      if(nearby.length>=96)break;
+    }
+    nearby.length=0;
+  }
+  function tick(dt,drops) {
     now+=dt;currentAge+=dt;
+    if(drops?.length>1)collide(drops);
     const b=packet;
     if(!b)return;
-    if(now>b.until||!b.remain){packet=null;return;}
-    if(now>=b.next){
-      const rate=clamp((b.until-now)/b.remain,.004,.073);
-      b.angle+=b.spin+sym()*.63;
+    // Emission time is measured on the packet timeline. Late display
+    // frames catch up the jet without changing the pocket size sequence.
+    while(b.remain&&b.next<=now&&b.next<b.until){
+      const rate=clamp((b.until-b.next)/b.remain,.002,.073);
+      b.angle+=b.spin+(2*b.random()-1)*.63;
       spawn(b);b.remain--;
-      b.next+=rate*(.36+1.28*rnd());
+      b.next+=rate*(.431+1.102*b.random());
     }
+    if(now>=b.until||!b.remain)packet=null;
   }
   function split(d) {
-    const q=.112+.339*rnd(),r=d.r;
-    const yaw=rnd()*2*PI;
-    const i=cos(yaw),k=sin(yaw),s=.144+.12*rnd();
-    const child=bead(d.x+i*r,d.y-.28*r,d.z+k*r,d.vx+i*s,d.vy*.873,d.vz+k*s,
-      r*cbrt(q),GAS,0,d.alpha,lifeAt(d.y,r*cbrt(q)),true);
+    const fraction=.098+.342*rnd(),r=d.r,rest=1.-fraction;
+    const yaw=d.wake+.91*sym(),s=.227+.245*rnd();
+    const dx=.953*cos(yaw),dz=.953*sin(yaw),dy=-.303;
+    const a=r*cbrt(rest),b=r*cbrt(fraction),spacing=.704*(a+b);
+    const child=bead(d.x+dx*spacing*rest,d.y+dy*spacing*rest,d.z+dz*spacing*rest,
+      d.vx+dx*s*rest,d.vy+dy*s*rest,d.vz+dz*s*rest,b,GAS,0,d.alpha,lifeAt(d.y,b),true);
     d.split=0;if(!child)return;
-    child.tracer=true;child.origin=d.y;child.rest=child.r;child.next=.093;
-    d.vx-=i*s*q/(1-q);d.vz-=k*s*q/(1-q);
-    d.origin=d.y;d.r=r*cbrt(1-q);d.rest=d.r;
+    child.tracer=child.airway=child.shard=true;
+    child.origin=child.y;child.rest=b;child.next=.093;child.relax=.082;
+    child.vibrate=.829;child.wake=yaw+PI;child.gust=d.gust;
+    d.vx-=dx*s*fraction;d.vy-=dy*s*fraction;d.vz-=dz*s*fraction;
+    d.x-=dx*spacing*fraction;d.y-=dy*spacing*fraction;d.z-=dz*spacing*fraction;
+    d.origin=d.y;d.r=d.rest=a;d.relax=d.age+.075;d.vibrate=1;
   }
   function advance(d,h) {
+    if(d.end<0)return;
     if(d.split&&d.age>=d.split)split(d);
     stream(d.x,d.z,d.y);
     const depth=ambient[0]-d.y;
     if(d.rest)d.r=d.rest*cbrt((10.33-d.origin)/max(10.13,10.33+depth));
     const a=smooth((d.r-.00071)/.00456);
     const phase=d.seed+d.age*(18.3-7.71*a)+.47*sin(6.87*d.age+2.71*d.seed);
-    const drift=(.014+.137*a)*smooth(d.age*6.9);
-    const heave=terminal(d.r)*(.938+.157*sin(phase*1.34));
-    const drag=1.-exp(-h*(d.tracer?7.09-2.94*a:6.36));
-    const vx=ambient[1]+.019*sin(d.x*1.13+now*.49)+drift*cos(phase);
-    const vz=ambient[2]+.021*cos(d.z*1.61-now*.67)+drift*sin(phase*1.13);
-    d.vx=mix(d.vx,vx,drag);d.vz=mix(d.vz,vz,drag);
-    d.vy=mix(d.vy,heave,1-exp(-h*(11.64-3.96*a)));
+    if(d.airway){
+      // The bubble travels in its own jet for a fraction of a second, then
+      // buoyancy and the surrounding water take over. Large pockets wobble.
+      const trail=exp(-6.7*d.age)*d.gust;
+      const wobble=sin(d.age*(6.71+3.21*a)+d.wake);
+      const walk=(.018+.082*a)*smooth(d.age*5.12);
+      const drift=cos(phase+d.wake*.174)*walk;
+      const vx=ambient[1]+.018*sin(d.x*1.16+now*.49)+drift+.078*trail*cos(d.wake);
+      const vz=ambient[2]+.019*cos(d.z*1.61-now*.67)+walk*sin(phase*.972)+.078*trail*sin(d.wake);
+      const heave=terminal(d.r)*(.941+.092*wobble+.054*sin(phase*1.21))+.027*trail;
+      const drag=1.-exp(-h*(7.78-3.02*a)*(1.-.164*trail));
+      d.vx=mix(d.vx,vx,drag);d.vz=mix(d.vz,vz,drag);
+      d.vy=mix(d.vy,heave,1-exp(-h*(12.69-4.35*a)));
+      d.vibrate=(d.vibrate||0)*exp(-h*7.29);
+    }else{
+      const drift=(.014+.137*a)*smooth(d.age*6.9);
+      const heave=terminal(d.r)*(.938+.157*sin(phase*1.34));
+      const drag=1.-exp(-h*(d.tracer?7.09-2.94*a:6.36));
+      const vx=ambient[1]+.019*sin(d.x*1.13+now*.49)+drift*cos(phase);
+      const vz=ambient[2]+.021*cos(d.z*1.61-now*.67)+drift*sin(phase*1.13);
+      d.vx=mix(d.vx,vx,drag);d.vz=mix(d.vz,vz,drag);
+      d.vy=mix(d.vy,heave,1-exp(-h*(11.64-3.96*a)));
+    }
     d.x+=h*d.vx;d.y+=h*d.vy;d.z+=h*d.vz;
     if(d.tracer&&d.next<=d.age){
       if(!open([d.x,d.y,d.z])){d.end=-1;return;}
       d.next+=.182;
     }
     if(d.y>=ambient[0]-.73*d.r){
-      if(d.tracer&&d.r>.00273)ring(d.x,d.z,.023+4.93*d.r);
+      if(d.tracer&&!d.airway&&d.r>.00273)ring(d.x,d.z,.023+4.93*d.r);
       d.style=FILM;d.y=ambient[0]+.036*d.r;d.age=0;d.end=d.tracer?.119+.253*rnd()+.111*clamp(d.r*116):.067+.191*rnd();
       d.vx+=.029*cos(phase);d.vz+=.029*sin(phase);d.vy=0;
     }

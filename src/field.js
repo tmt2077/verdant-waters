@@ -287,7 +287,9 @@ export async function openField(canvas,read,progress=()=>{}){
   const params={sun:[-.145,.938,-.322],power:2.53,tune:[1.495,1.54,.00016,1.18],quality:2,reflectionGain:1.32,detail:1,scale:1,mirrorScale:.78,taa:true};
   const temporal=device.createBuffer({size:96,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   let lastCamera,previousTime=-1;
-  const offsets=[[0,-.16667],[-.25,.16667],[.25,-.3889],[-.375,-.0556],[.125,.2778],[-.125,-.2778],[.375,.0556],[-.4375,.3889]];
+  // Keep the projection fixed at rest. Reproject the history with the
+  // real camera motion and sample fine edges in the resolve.
+  let shiftX=0,shiftY=0;
   let sunVP,sunEye,shadowDirty=true,framebuffers={},cw=0,ch=0,postBg,stats={},frameId=0;
   function configureSun(){
     const [x,y,z]=params.sun;
@@ -394,10 +396,13 @@ export async function openField(canvas,read,progress=()=>{}){
   function draw(eye,yaw,pitch,time,vfov=54){
     frameId++;
     const projection=M.perspectiveZO(M.create(),vfov*Math.PI/180,cw/ch,.036,maxDistance);
-    if(params.taa){
-      const [x,y]=offsets[frameId%offsets.length];
-      projection[8]+=2*x/cw;projection[9]+=2*y/ch;
-    }
+    const focal=ch*projection[5]*.5;
+    const travel=lastCamera?Math.hypot(eye[0]-lastCamera.eye[0],eye[1]-lastCamera.eye[1],eye[2]-lastCamera.eye[2]):0;
+    const motion=lastCamera?focal*(Math.hypot(yaw-lastCamera.yaw,pitch-lastCamera.pitch)+travel*.083+Math.abs(vfov-lastCamera.fov)*.00873):0;
+    const width=params.taa?0.18*Math.min(1,Math.max(0,motion-.48)*.62):0;
+    shiftX=width*((frameId&1)?.371:-.371);
+    shiftY=width*((frameId&2)?.193:-.193);
+    projection[8]+=2*shiftX/cw;projection[9]+=2*shiftY/ch;
     const aim=[eye[0]+Math.sin(yaw)*Math.cos(pitch),eye[1]+Math.sin(pitch),eye[2]-Math.cos(yaw)*Math.cos(pitch)];
     const mirror=p=>[p[0],-p[1],p[2]];
     const camera=(o,a,proj=projection)=>setup(mul(proj,M.lookAt(M.create(),o,a,[0,1,0])),o);

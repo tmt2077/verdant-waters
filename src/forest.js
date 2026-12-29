@@ -156,9 +156,15 @@ struct VOut {
   }
   if(mat.wind>0. && !submerged){
     let t=f.eye.w;
-    let breeze=sin(p.x*.91+p.z*.48+t*1.19)+sin(p.z*1.81+p.y*1.3-t*2.04)*.31;
-    let flutter=sin(p.z*6.1+p.x*7.22+t*3.1);
-    p+=h*mat.wind*vec3f(breeze+.22*flutter, .26*flutter, -.33*breeze);
+    // Bend from a common branch anchor. Suppress sub-pixel flutter in
+    // the canopy without changing the underwater current tied to the reeds.
+    let anchor=v.offset.x*.91+v.offset.z*.48+tag*2.44;
+    let calm=1.-smoothstep(3.2,19.,length(p.xz-f.eye.xz));
+    let breeze=sin(anchor+t*.619+raw.y*.351)+sin(anchor*1.56+raw.x*.571-t*.921)*.27;
+    let flutter=sin(p.z*2.11+p.x*1.97+t*1.58);
+    let crown=clamp(raw.y*.57+.16,.0,1.);
+    let bend=h*mat.wind*(.11+.89*calm)*(.174+.162*crown);
+    p+=bend*vec3f(breeze+.124*flutter,.126*flutter,-.31*breeze);
   }
   // The runner's stem cross-sections end at U=.09. Its leaves have six strips.
   let family=select(raw.y,select(0.,1.,abs(v.uv.x-.09)<.002),surfaceKind()==8.);

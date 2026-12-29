@@ -40,7 +40,7 @@ export function decodeHead(input){
   if(drops.frames!==frames||drops.fps!==fps||drops.duration!==duration)
     throw Error('Detached particle times do not match the falling sheet');
   const maxParticles=drops.maxParticles;
-  const ring=Array.from({length:4},()=>new Float32Array(line));
+  const ring=[];
   const ids=new Int32Array(4).fill(-1);
   const usage=new Uint32Array(4);
   let clock=0;
@@ -51,7 +51,7 @@ export function decodeHead(input){
       if(usage[j]<usage[at])at=j;
     }
     ids[at]=n;usage[at]=++clock;
-    const dst=ring[at];
+    const dst=ring[at]||=new Float32Array(line);
     for(let i=0,p=gridAt+12*count*n;i<line;i+=8,p+=12){
       dst[i]=b.getUint16(p,true)/16384-18.5;
       dst[i+1]=b.getUint16(p+2,true)/16384-18.5;
@@ -76,7 +76,7 @@ export function decodeHead(input){
   // Transport the two adjacent samples along their measured characteristics.
   // 9 m/s water moves over seven rows per 30 Hz frame. A plain temporal blend
   // would split a falling filament into stationary double images.
-  const current=new Float32Array(line);
+  let current;
   function layer(frame,q,weight,blend){
     const a=key(frame),c=key(frame+1),s=1-q;
     const ta=q/fps,tc=s/fps;
@@ -136,6 +136,7 @@ export function decodeHead(input){
     const time=((seconds*fps)%period+period)%period;
     const frame=Math.floor(time),q=time-frame,a=Math.min(1,time/fade),w=a*a*(3-2*a);
     if(shape||flow){
+      current||=new Float32Array(line);
       layer(w===1?frame:frame+period,q,1,false);
       if(w>0&&w<1)layer(frame,q,w,true);
       for(let k=0,i=0;k<line;k+=8,i+=4){
@@ -149,7 +150,33 @@ export function decodeHead(input){
     }
     return particles?drops.sample(seconds,null,particles,seeds):0;
   }
-  return {width,height,xMin,yMin,xMax:xMin+width*dx,yMax:yMin+height*dy,dx,dy,
+  // The four slots hold adjacent RHF1 frames for the ordinary interval
+  // and the short loop overlap. Each frame is packed as three u32 per cell.
+  // Data and tags belong to one destination, so a newly streamed renderer
+  // starts with a clean set even if both renderers share the same decoder.
+  const frameBytes=count*12,sectionBytes=32+4*frameBytes;
+  function sectionStream(write){
+    const resident=new Int32Array(4).fill(-1);
+    const header=new Float32Array([0,0,0,0,dx,dy,1/fps,yMin]);
+    function load(slot,n){
+      if(resident[slot]===n)return;
+      const at=gridAt+n*frameBytes;
+      write(32+slot*frameBytes,bytes.subarray(at,at+frameBytes));
+      resident[slot]=n;
+    }
+    return seconds=>{
+      if(!Number.isFinite(seconds))throw TypeError('Expected seconds');
+      const time=((seconds*fps)%period+period)%period;
+      const frame=Math.floor(time),a=Math.min(1,time/fade),w=a*a*(3-2*a);
+      const n=w===1?frame:frame+period;
+      const primary=(w===1?0:2)+(n&1),cross=w>0&&w<1?frame&1:-1;
+      load(primary,n);if(time!==frame)load(primary^1,n+1);
+      if(cross>=0){load(cross,frame);if(time!==frame)load(cross^1,frame+1);}
+      header[0]=time-frame;header[1]=w;header[2]=primary;header[3]=cross;
+      write(0,header);
+    };
+  }
+  return {sectionBytes,sectionStream,width,height,xMin,yMin,xMax:xMin+width*dx,yMax:yMin+height*dy,dx,dy,
     impactWidth,impactHeight,impactXMin,impactZMin,impactDX,impactDZ,particleSeparation,
     sourceStart,frames,fps,duration,overlap:fade/fps,maxParticles,sample};
 }

@@ -24,7 +24,11 @@ fn soften(uv:vec2f,px:vec2f)->vec3f{
   let gradient=smoothstep(.2,.73,(mx-mn)/(mx+.113));
   // Avoid sharp halos around foliage against the sky.
   let high=clamp(c-local,-c*.41,(vec3f(.038)+c)*.49);
-  return max(vec3f(0.),c+high*mix(.447,.029,gradient));
+  // Contrast-limited subpixel coverage. Work on the same four
+  // diagonal taps as sharpening to avoid bright haloes across dark twigs.
+  let contrast=smoothstep(.184,.73,(max(mx,lum(c))-min(mn,lum(c)))/(max(mx,lum(c))+.033));
+  let stable=mix(c,local,contrast*.213);
+  return max(vec3f(0.),stable+high*mix(.447,.029,gradient)*(1.-contrast));
 }
 fn ambient(uv:vec2f,q:vec3f,n:vec3f,d:f32,seed:f32)->f32{
   var sum=0.;
@@ -98,6 +102,6 @@ fn ambient(uv:vec2f,q:vec3f,n:vec3f,d:f32,seed:f32)->f32{
   }
   // Photon noise stays small and is excluded from temporal feedback.
   let noiseGain=(.0059+.0151*sqrt(sat(lum(c))))*(1.-.63*smoothstep(.76,.967,lum(c)));
-  let photon=hash(v.pos.xy+f.screen.w%61.)+j-1.;
+  let photon=(hash(v.pos.xy+f.screen.w%61.)+j-1.)*.213;
   return Output(vec4f(c+photon*noiseGain,1.),vec4f(c,d));
 }

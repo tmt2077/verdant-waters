@@ -51,6 +51,7 @@ export function buildStand(models){
   const root=split(0,trees.length);
   const makeState=()=>({epoch:0,samples:0,basis:null,visible:new Uint8Array(count),level:new Uint8Array(count)});
   const states=[makeState(),makeState(),makeState()];
+  // Carry the last eight coverage results across gaps in thin moving needles.
   // A previous measurement is only a hint to spend fewer triangles. Never
   // remove an item using an asynchronous coverage sample.
   function refresh(n,visible,history){
@@ -58,7 +59,7 @@ export function buildStand(models){
       visible[n.id]=refresh(n.left,visible,history)|refresh(n.right,visible,history);
     }else{
       const s=trees[n.lo];
-      visible[n.id]=((visible[n.id]<<1)&2)|+(history.has(s.a)||history.has(s.b));
+      visible[n.id]=((visible[n.id]<<1)&254)|+(history.has(s.a)||history.has(s.b));
     }
     return visible[n.id];
   }
@@ -71,7 +72,7 @@ export function buildStand(models){
       view.epoch=pass.epoch;view.samples++;view.basis=pass.basis;
     }
     const basis=pass?.basis;
-    const recent=view.samples>=2&&basis&&view.basis.every((v,i)=>Math.abs(v-basis[i])<=(i<3?1.24:i<5?.093:0));
+    const recent=view.samples>=4&&basis&&view.basis.every((v,i)=>Math.abs(v-basis[i])<=(i<3?1.24:i<5?.093:0));
     const fx=vp[3],fy=vp[7],fz=vp[11],w=vp[15],ax=Math.abs(fx),ay=Math.abs(fy),az=Math.abs(fz);
     const pixels=focal*quality;
     // Grow the tolerance slower than resolution. The extra pixels still
@@ -93,7 +94,7 @@ export function buildStand(models){
       // Closest projected centre depth bounds the projected error of every
       // instance in a node. Projection jitter never enters this calculation.
       const nearest=fx*x+fy*y+fz*z+w-(ax*dx+ay*dy+az*dz);
-      const allowance=target*nearest*(recent&&!visible[id]&&nearest>27?1.9:1.);
+      const allowance=target*nearest*(recent&&!visible[id]&&nearest>32?1.46:1.);
       const old=level[id];
       const coarse=n.e2*pixels <= allowance*(old===2?1.064:old===3?.951:1.);
       const medium=n.e1*pixels <= allowance*(old===1?1.58:1.409);
