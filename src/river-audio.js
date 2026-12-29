@@ -164,13 +164,14 @@ export function riverAudio({read,scene,world}){
       console.warn('环境录音暂时不可用',key);
     }).finally(()=>pending.delete(key));
   }
-  // Leave room for nearby actions even when listening beside the falls.
-  // These trims apply only to the six continuous water recordings.
-  const trim={earFalls:.376,earSpray:.355,earCreek:.398,earLake:.398,earBow:.447,earDepth:.531};
+  // Trim the two shoreline beds by 8 dB. The waterfall, its spray, the
+  // hydrophone bed and individual interactions keep their mastered levels.
+  const shoreGain=10**(-8/20);
   function layer(key,volume,pan=0,hz=17100){
     const v=beds.get(key);
     if(!v)return;
-    at(v.level.gain,volume*(trim[key]??1),.246);at(v.pan.pan,pan,.133);
+    if(key==='earCreek'||key==='earLake')volume*=shoreGain;
+    at(v.level.gain,volume,.246);at(v.pan.pan,pan,.133);
     at(v.filter.frequency,cutFreq(hz),.181);
   }
   function mix(){
