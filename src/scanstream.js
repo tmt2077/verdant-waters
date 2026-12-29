@@ -49,6 +49,9 @@ function mergeSlice(page,data,level){
 // No page being traversed by the renderer is transferred to the worker.
 function scanWorker(createDecoder,decode){
  const codec=createDecoder();
+ // A corrupt message has no usable job ID. The renderer still owns the
+ // input Blobs and can recover every outstanding job in either direction.
+ self.addEventListener('messageerror',()=>self.postMessage({unreadable:true}));
  self.onmessage=async({data:{id,source,meta,level}})=>{
    try{
      const [raw]=await Promise.all([new Response(source.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(),codec.ready]);
@@ -80,7 +83,8 @@ function scanReader(){
    const url=URL.createObjectURL(new Blob(parts,{type:'text/javascript'}));
    try{
      const reader=new Worker(url,{name:'Stone geometry'});
-     reader.onmessage=({data:{id,result,error}})=>{
+     reader.onmessage=({data:{id,result,error,unreadable}})=>{
+       if(unreadable){fallback();return}
        const job=jobs.get(id);if(!job)return;
        jobs.delete(id);
        if(error)job.reject(Error(error));else job.resolve(result);
@@ -89,7 +93,7 @@ function scanReader(){
        },20000);
      };
      reader.onerror=e=>{e.preventDefault();fallback()};
-     reader.onmessageerror=fallback;
+     reader.addEventListener('messageerror',fallback);
      return reader;
    }catch{return null}
    finally{URL.revokeObjectURL(url)}
