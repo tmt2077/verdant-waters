@@ -17,48 +17,23 @@ try{best=Number(localStorage.getItem('mistLake.skips')||0)}catch{}
 function notify(type,details={}){
   if(window!==parent)parent.postMessage({type,...details},parent.location.origin);
 }
-const sound=(()=>{
-  let ctx,bus,water,dampen;
-  function noiseBuffer(seconds){
-    const buffer=ctx.createBuffer(1,Math.floor(ctx.sampleRate*seconds),ctx.sampleRate);
-    const d=buffer.getChannelData(0);
-    for(let k=0;k<d.length;k++)d[k]=Math.random()*2-1;
-    return buffer;
+// The parent and its same-origin lake frame share one gesture-unlocked graph.
+let audioAt=0;
+const sound={
+  enable(){parent.waterPlay?.sound?.enable()},
+  update(){
+    const play=parent.waterPlay;
+    if(!play?.sound)return;
+    const cam=play.worlds.lake?.active&&riding;
+    play.sound.update(!muted&&!paused&&!document.hidden&&!guide.open,
+      cam||[state.x,state.y,state.z,state.yaw,state.pitch],'lake');
+  },
+  plop(power,x,z){
+    if(muted||paused||document.hidden)return;
+    if(x===undefined)parent.waterPlay?.sound?.cue('exhale',power);
+    else parent.waterPlay?.sound?.cue('stone',power,[x,0,z]);
   }
-  function enable(){
-    if(!ctx&&window.AudioContext){
-      ctx=new AudioContext();
-      bus=ctx.createGain();dampen=ctx.createBiquadFilter();dampen.type="lowpass";dampen.frequency.value=14000;bus.connect(dampen).connect(ctx.destination);bus.gain.value=0;
-      water=noiseBuffer(5);
-      const stream=ctx.createBufferSource(),filter=ctx.createBiquadFilter(),level=ctx.createGain();
-      stream.buffer=water;stream.loop=true;filter.type='bandpass';filter.frequency.value=520;filter.Q.value=.48;
-      level.gain.value=.023;stream.connect(filter).connect(level).connect(bus);stream.start();
-    }
-    if(ctx&&ctx.state==='suspended')ctx.resume().catch(()=>{});
-  }
-  function update(){
-    if(dampen)dampen.frequency.setTargetAtTime(state.y<0?620:14000,ctx.currentTime,.18);if(bus)bus.gain.setTargetAtTime(muted||paused||document.hidden?0:.8,ctx.currentTime,.075);
-  }
-  function plop(strength){
-    if(!ctx||muted||paused)return;
-    const now=ctx.currentTime;
-    const spray=ctx.createBufferSource(),level=ctx.createGain(),filter=ctx.createBiquadFilter();
-    spray.buffer=water;filter.type='bandpass';filter.Q.value=.84;
-    filter.frequency.setValueAtTime(3240,now);filter.frequency.exponentialRampToValueAtTime(420,now+.26);
-    level.gain.setValueAtTime(.001,now);level.gain.linearRampToValueAtTime(.26*strength,now+.009);
-    level.gain.exponentialRampToValueAtTime(.0001,now+.31);
-    spray.connect(filter).connect(level).connect(bus);spray.start(now,Math.random()*3);spray.stop(now+.4);
-    for(let i=0;i<4;i++){
-      const t=now+.018+i*.027+Math.random()*.025;
-      const bubble=ctx.createOscillator(),env=ctx.createGain(),hz=(128+i*100+Math.random()*40)/Math.max(.6,strength);
-      bubble.frequency.setValueAtTime(hz,t);bubble.frequency.exponentialRampToValueAtTime(hz*2.9,t+.065);
-      env.gain.setValueAtTime(.001,t);env.gain.linearRampToValueAtTime(.046*strength/(1+.52*i),t+.004);
-      env.gain.exponentialRampToValueAtTime(.0001,t+.09);
-      bubble.connect(env).connect(bus);bubble.start(t);bubble.stop(t+.1);
-    }
-  }
-  return {enable,update,plop};
-})();
+};
 function mute(value=true){
   muted=!!value;
   if(!muted)sound.enable();
@@ -183,7 +158,7 @@ function announce(line){
 function splash(x,z,power,soft=false){
   const index=4*(ring++%10);
   state.hits.set([x,z,state.time,power],index);state.recent=5.6;
-  if(!soft)sound.plop(power);
+  if(!soft)sound.plop(power,x,z);
 }
 function hitPoint(x,y){
   const [rx,ry,rz]=lookRay(x/canvas.clientWidth,y/canvas.clientHeight,state,canvas.clientWidth/canvas.clientHeight);
@@ -319,7 +294,8 @@ function tick(now){
     obstacles.resolve(state);
     if(tourTime>=tourLength)reset();
   }else velocity=controls.move(dt);
-  if(was*state.y<0){sound.update();splash(state.x,state.z,.58)}
+  if(was*state.y<0)splash(state.x,state.z,.58,true);
+  if(!muted&&(was*state.y<0||now-audioAt>72)){sound.update();audioAt=now}
   if(Math.abs(state.y)<.23&&velocity>.19&&state.time>trailAt){
     splash(state.x,state.z,.36,true);trailAt=state.time+.24;
   }

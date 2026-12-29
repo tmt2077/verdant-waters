@@ -13,12 +13,12 @@ const changeText=(el,s)=>{if(el.textContent!==s)el.textContent=s};
 const show=(el,yes)=>{if(el.hidden===!!yes)el.hidden=!yes};
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 
-export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read,applyGain,coarse}){
+export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read,applyGain,coarse,sfx}){
   const worlds={},trace={},fluid={},jobs={};
   const surface=$('waterInput'),hudFish=$('fishing'),button=$('retrieve'),guide=$('guide');
-  const name=button.querySelector('span'),sfx=tackleAudio();
+  const name=button.querySelector('span');
   const world=()=>worlds[scene()];
-  let promise,playing=false,tracking=null,ratchet=0,blockedAt=0,mode='',gain=1.32;
+  let promise,playing=false,tracking=null,blockedAt=0,mode='',gain=1.32;
   const records={count:0,largest:0,types:0};
   try{
     const last=JSON.parse(localStorage.getItem('waters-koi-record')||'{}');
@@ -34,19 +34,20 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
     gain=+e.target.value*.01;lighting();
     try{localStorage.setItem('waters-reflection',String(gain))}catch{}
   };
-  function emit(type,detail){
+  function emit(type,detail,point){
     if(type==='land'){
       records.count++;records.largest=Math.max(detail.cm,records.largest);
       records.types|=1<<detail.breed;
       try{localStorage.setItem('waters-koi-record',JSON.stringify(records))}catch{}
     }
-    sfx.cue(type,detail);
+    sfx.cue(type,detail,point);
   }
   const label=(b,txt,code,pressed)=>{
     changeText(b.querySelector('span'),txt);
     b.title=txt+' ('+code+')';b.setAttribute('aria-pressed',String(pressed));
   };
   function layout(){
+    sfx.reel(false);
     const w=world(),s=w?.status||{};
     const next=s.angling?'fish':s.aboard?'boat':'';
     playing=!!next;
@@ -70,6 +71,7 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
       return;
     }
     const st=v.phase;
+    sfx.reel(st==='fight'&&v.reeling,v.strain);
     const pressed=coarse?'点按':'空格';
     let title,help,action,enabled=true;
     const danger=st==='fight'&&v.strain>.737;
@@ -86,7 +88,6 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
         help='';action=danger?'松开':v.reeling?'收线中':'按住收线';
         $('tension').style.transform='scaleX('+Math.min(1,v.strain)+')';
         $('reeled').style.transform='scaleX('+v.progress+')';
-        if(v.reeling&&performance.now()>ratchet){sfx.cue('ratchet');ratchet=performance.now()+72}
         break;
       case 'lift':title='抄网入水';help='稳住鱼线';action='起网中';enabled=false;break;
       case 'net':{
@@ -182,7 +183,7 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
   }
   const api={
     trace,fluid,rt:true,
-    toggle,end,hotkey,worlds,lighting,arm:sfx.arm,
+    toggle,end,hotkey,worlds,lighting,arm:sfx.arm,sound:sfx,
     stop(){tracking=null;world()?.stop()},
     get gain(){return gain},get active(){return playing},get current(){return world()},
     async load(page){
@@ -223,53 +224,4 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
     try{localStorage.setItem('waters-trace',api.rt?'on':'off')}catch{}
   };
   return api;
-}
-// Short physical cues mixed locally. No network or microphone is required.
-function tackleAudio(){
-  let ctx,noise,master,on=false;
-  function arm(enable){
-    on=enable;
-    if(enable&&!ctx){
-      try{
-        ctx=new AudioContext();
-        noise=ctx.createBuffer(1,ctx.sampleRate,ctx.sampleRate);
-        const data=noise.getChannelData(0);
-        for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1;
-        master=ctx.createGain();master.connect(ctx.destination);master.gain.value=0;
-      }catch{return}
-    }
-    if(!master)return;
-    if(enable)ctx.resume().catch(()=>{});
-    master.gain.setTargetAtTime(+enable,ctx.currentTime,.021);
-  }
-  function hiss(when,duration,from,to,amp,Q=.67){
-    const s=ctx.createBufferSource(),f=ctx.createBiquadFilter(),g=ctx.createGain();
-    s.buffer=noise;s.loop=true;
-    f.type='bandpass';f.Q.value=Q;f.frequency.setValueAtTime(from,when);
-    f.frequency.exponentialRampToValueAtTime(to,when+duration);
-    g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(amp,when+.13*duration);
-    g.gain.exponentialRampToValueAtTime(.0002,when+duration);
-    s.connect(f).connect(g).connect(master);
-    s.start(when,Math.random()*.65);s.stop(when+duration);
-  }
-  function cue(e,amount){
-    if(!on||!master)return;
-    const now=ctx.currentTime;
-    if(e==='splash'||e==='paddle'||e==='launch'){
-      const k=Number(amount)||.68;
-      hiss(now,.52,417,241,.31*k,.871);hiss(now+.051,.36,1384,4123,.096*k);
-      for(let i=0;i<6;i++){
-        const bubble=ctx.createOscillator(),g=ctx.createGain(),t=now+Math.random()*.27;
-        const hz=219+Math.random()*528;
-        bubble.frequency.setValueAtTime(hz,t);bubble.frequency.exponentialRampToValueAtTime(1.89*hz,t+.092);
-        g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.024*k,t+.005);
-        g.gain.exponentialRampToValueAtTime(.0001,t+.081);
-        bubble.connect(g).connect(master);bubble.start(t);bubble.stop(t+.095);
-      }
-    }
-    if(e==='cast'||e==='hook'){hiss(now+.02,.362,318,2941,.093,1.37);hiss(now+.122,.321,6402,637,.062)}
-    if(e==='bite'){hiss(now,.146,253,814,.213,7.1);hiss(now+.097,.19,476,186,.24,4.1)}
-    if(e==='ratchet')hiss(now,.047,3198,1347,.069,3.36);
-  }
-  return {arm,cue};
 }

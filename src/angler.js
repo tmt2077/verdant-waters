@@ -102,7 +102,7 @@ export function createOuting(lake,clear,emit=()=>{}){
     }
     aboard=true;cabin=false;offset=tilt=hold=0;zoom=1;
     orbit=craft.yaw;viewDistance=3.72;
-    emit('launch');
+    emit('launch',.68,craft.p);
   }
   // Eleven samples of the latest pressure solve are returned asynchronously.
   // Keep the body integration at <=1/120s even on a 30 Hz display.
@@ -176,7 +176,7 @@ export function createOuting(lake,clear,emit=()=>{}){
     const drag=immersed*(dx*f[0]+dz*f[2]);
     if(old&&old.tip[1]>level&&tip[1]<=level&&power>.17){
       splash(tip[0],tip[2],.112*power);
-      if(side<0||abs(b.left)<.15)emit('paddle',power);
+      emit('paddle',power,tip);
     }
     spray.oar(side,tip,vel,power);
     b.oars[i]={tip,hit,force:[immersed*dx,immersed*dz],sweep,drag};
@@ -377,7 +377,7 @@ export function createOuting(lake,clear,emit=()=>{}){
       f.angle=heading-.228;
       f.home=f.p.slice();f.home[1]=-.48;
       splash(f.p[0],f.p[2],.71,26);
-      emit('splash',.91);
+      emit('splash',.91,f.p);
     }
     f.escape=1.42;f.next=0;f.cooldown=10.6;f.toward=heading-.166;
     fish=null;
@@ -403,7 +403,7 @@ export function createOuting(lake,clear,emit=()=>{}){
     if(phase==='bite'){
       reeling=true;strain=.22;progress=0;loss=0;
       wobble=random()*tau;waterAt=0;surge=0;
-      change('fight');emit('hook');
+      change('fight');emit('hook',.63,bait);
       splash(bait[0],bait[2],.59,17);return;
     }
     if(phase==='fight'){reeling=true;return}
@@ -431,7 +431,7 @@ export function createOuting(lake,clear,emit=()=>{}){
     const pull=sin(tap*PI);
     surface=[bait[0],floatRise+.009*sin(7.9*clock)-pull*.035,bait[2]];
     if(age>=bite){
-      change('bite');emit('bite');
+      change('bite');emit('bite',.41,bait);
       splash(bait[0],bait[2],.28,4);lastDisturbance=clock;
     }
   }
@@ -462,11 +462,11 @@ export function createOuting(lake,clear,emit=()=>{}){
     surface=[nose[0],floatRise-.068*surge+.008*cos(p*17.),nose[2]];
     if(clock>=waterAt&&f.p[1]>-.26){
       splash(f.p[0],f.p[2],.161+.256*drag,Math.round(5*surge+2));
-      emit('splash',.28+.19*surge);waterAt=clock+.29+.21*random();
+      emit('splash',.28+.19*surge,f.p);waterAt=clock+.29+.21*random();
     }
     if(progress>=1){
       change('lift');origin=f.p.slice();splash(...[origin[0],origin[2],.456,16]);
-      emit('splash',.64);reeling=false;
+      emit('splash',.64,origin);reeling=false;
     }
   }
   function angle(dt){
@@ -482,7 +482,7 @@ export function createOuting(lake,clear,emit=()=>{}){
       surface[1]+=1.27*f*(1-f);
       if(f>=1){
         change('wait');splash(bait[0],bait[2],.33,10);
-        emit('splash',.49);pickFish();lastDisturbance=clock;
+        emit('splash',.49,bait);pickFish();lastDisturbance=clock;
       }
     }else if(phase==='wait')easeIn(dt);
     else if(phase==='bite'){

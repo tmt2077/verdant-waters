@@ -8,7 +8,7 @@ import lakeMarkup from './lake-document.js';
 const $=id=>document.getElementById(id),body=document.body,stage=$('stage');
 const view=$('stream'),frame=$('lake'),guide=$('guide');
 window.waterGraphics=graphics;
-const walk=navigation(refresh),audio=riverAudio();
+const walk=navigation(refresh),audio=riverAudio({read:asset,scene:()=>page,world:()=>playWater.current});
 let page='falls',field,lake,fallJob,lakeJob,revision=0,first=true;
 let ready=false,clean=false,muted=true,quality=2,time=7,raf=0,stamp=0,backlog=0;
 let idleTimer,fadeTimer,audioAt=0,showError=false,drag=null,locked=false;
@@ -19,7 +19,7 @@ const lightDevice=coarse||navigator.deviceMemory<=4;
 const sceneFiles={falls:['geometry','shading','skylight','navigation','fallsRays','fallsBed','plunge','headwater','originFX','shaftAir','intake','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine'],lake:['geometry','shading','lakeWorld','lakeMaterials','lakeRays','lakeBed','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine']};
 const loads={falls:0,lake:0},amount={};
 const playWater=window.waterPlay=expedition({
-  scene:()=>page,ready:()=>ready,reveal,read,coarse,
+  scene:()=>page,ready:()=>ready,reveal,read,coarse,sfx:audio,
   stop:()=>{
     stop();
     if(page==='falls')walk.user();
@@ -143,7 +143,7 @@ function loop(now){
   if(!guide.open)time+=dt;
   const step=guide.open?0:dt;
   const cam=playWater.step('falls',step,walk.step(step),view.width/view.height);
-  if(now-audioAt>126){audio.update(!muted&&!guide.open,cam);audioAt=now}
+  if(now-audioAt>72){audio.update(!muted&&!guide.open,cam);audioAt=now}
   try{
     render(cam);
     if(field.errors.length)throw Error('显卡绘制中断，请重试。');
@@ -268,9 +268,8 @@ function play(){
 }
 function sound(){
   muted=!muted;playWater.arm(!muted);
-  if(!muted&&page==='falls')audio.enable();
-  audio.update(!muted&&page==='falls',walk.camera);
   if(page==='lake')lake?.mute(muted);
+  else audio.update(!muted&&!guide.open,playWater.current?.status.cam||walk.camera);
   refresh();focus();reveal();
 }
 async function fullscreen(){
