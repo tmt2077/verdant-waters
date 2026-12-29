@@ -24,7 +24,7 @@ fn soften(uv:vec2f,px:vec2f)->vec3f{
   let gradient=smoothstep(.2,.73,(mx-mn)/(mx+.113));
   // Avoid sharp halos around foliage against the sky.
   let high=clamp(c-local,-c*.41,(vec3f(.038)+c)*.49);
-  return max(vec3f(0.),c+high*mix(.368,-.017,gradient));
+  return max(vec3f(0.),c+high*mix(.447,.029,gradient));
 }
 fn ambient(uv:vec2f,q:vec3f,n:vec3f,d:f32,seed:f32)->f32{
   var sum=0.;
@@ -68,12 +68,14 @@ fn ambient(uv:vec2f,q:vec3f,n:vec3f,d:f32,seed:f32)->f32{
     let skew=vec2f(-offset.y,offset.x);
     let blur=.25*(hdr(uv+offset)+hdr(uv-offset)+hdr(uv+skew)+hdr(uv-skew));
     let l=lum(blur);
-    c=mix(c,blur,aerial*clamp(.26+l*.18,.21,.4));
+    c=mix(c,blur,aerial*clamp(.163+l*.126,.17,.316));
     c+=aerial*min(bloom,vec3f(3.69))*.0181;
   }
   let vignette=1.-.135*dot((uv-.5)*1.46,(uv-.5)*1.46);
   c*=vignette*f.tune.x;
+  let distanceGrade=smoothstep(12.,28.,d)*(1.-smoothstep(65.,145.,d));
   c=curve(max((c-vec3f(.0026))*1.073,vec3f(0)));
+  c=max(vec3f(0.),c+distanceGrade*(c-vec3f(.197))*.048);
   c=mix(vec3f(lum(c)),c,1.027);
   c=pow(max(c,vec3f(.000003)),vec3f(1./2.2));
   if(previous.eye.w>.5){

@@ -96,5 +96,9 @@ export function navigation(onUser){
     if(v.some(x=>x))move(v[0]*dt,v[1]*dt,v[2]*dt);
     return cam;
   }
-  return {stop,key,play,rotate,zoom,reset,visit,step,stick,user,set mask(data){nav=data},get camera(){return cam},get touring(){return tour>=0}};
+  function moveTo(view){
+    if(!valid(nav,...view.slice(0,3)))return;
+    stop();tour=-1;cam=[...view.slice(0,5),54];goal=cam.slice(3);
+  }
+  return {moveTo,stop,key,play,rotate,zoom,reset,visit,step,stick,user,set mask(data){nav=data},get camera(){return cam},get touring(){return tour>=0}};
 }

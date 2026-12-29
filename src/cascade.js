@@ -61,11 +61,12 @@ struct FallV {
   @location(1) st: vec2f,
   @location(2) @interpolate(flat) id:u32,
   @location(3) material:vec3f,
+  @location(4) liquid:vec4f,
 }
 // Time at launch is shared by the sheets and detached streaks.
 // A short initial impulse under the lip gives way to free fall.
 fn descentTime(s:f32)->f32{
-  return .967*s*(1.34-.336*s+.0794*s*s)-.095*(1.-exp(-4.4*max(0.,s)))-.052*(1.-exp(-8.74*max(0.,s)))-.006*s*s*s*s;
+  return .967*s*(1.34-.336*s+.0794*s*s)-.095*(1.-exp(-4.4*max(0.,s)))-.052*(1.-exp(-8.74*max(0.,s)))-.006*s*s*s*s+.0178*smoothstep(.252,.841,s)-.00335*smoothstep(.809,.989,s);
 }
 fn widthAt(s:f32)->f32{
   return .464-.043*sin(s*3.06)+.036*s;
@@ -78,7 +79,8 @@ fn intake(s:f32)->f32{
 fn ridge(r:f32,w:f32)->f32{let h=r/w;return exp(-h*h);}
 fn lipNoise(x:f32,phase:f32)->f32{
   let hill=.026*sin(x*9.+.77)+.019*sin(x*22.+1.8)+.008*sin(x*47.-.28);
-  return hill-.13*x*x+.017*sin(x*23.-29.*phase)+.018*cos(x*11.+16.*phase)+.012*sin(x*54.+61.*phase);
+  let sent=ridge(x+.064+.041*cos(7.34*phase),.111)*(.044+.021*cos(28.1*phase));
+  return hill+sent-.167*x*x+.017*sin(x*23.-29.*phase)+.018*cos(x*11.+16.*phase)+.012*sin(x*54.+61.*phase);
 }
 @vertex fn vsFall(@builtin(vertex_index) vi:u32,@builtin(instance_index) id:u32)->FallV{
   let thread=id>=4u;
@@ -94,7 +96,7 @@ fn lipNoise(x:f32,phase:f32)->f32{
   let atEdge=smoothstep(-.19,.008,elapsed);
   let h=random3(vec3f(f32(id)+1.17,1.+f32(id)*3.51,5.27));
   let fine=id>=19u;
-  let width=widthAt(s);
+  let width=widthAt(s)*(.992+.018*s);
   let time=view.eyeTime.w;
   let travel=descentTime(elapsed);
   let phase=travel*(.974-.061*h.y)-time;
@@ -106,14 +108,19 @@ fn lipNoise(x:f32,phase:f32)->f32{
   var z=elapsed*(1.014+depth*.251)+depth*.138;
   if(thread){
     let conduit=.5-rnd(7.71*h.y+4.37);
-    let launch=select(-.969+1.952*(f32(id-4u)+.27*h.x)/14.35,(h.x*2.-1.)*1.016,fine);
+    let launch=select(-.969+1.952*(f32(id-4u)+.27*h.x)/14.35,(fract(.61803398875*f32(id)+.043*h.x)*2.-1.)*1.032,fine);
     let pulse=.58*sin(phase*16.1+31.*h.z)+.42*cos(phase*39.4+9.*h.x);
     let shake=sin(phase*11.4+18.*h.z)*.46+sin(phase*31.6-17.*h.y)*.33+sin(phase*71.8+12.*h.x)*.21;
-    halfWidth=select(.046+.054*h.x,.005+.023*h.z*h.z,fine)*(.94+.44*pulse+.16*shake-s*.21);
+    halfWidth=select(.046+.054*h.x,.0048+.0151*h.z*h.z,fine)*(.94+.44*pulse+.16*shake-s*.21);
     across=launch+conduit*s*.26*s;
     z=elapsed*(.78+.462*h.z)+.026+h.y*.083+s*(.071*pulse+.051*shake);
     yaw=h.y-.5;
     prior=.014*shake+(.005+.021*s)*pulse;
+    if(fine){
+      let wobble=sin(38.31*phase+43.*h.x)+.79*cos(67.4*phase+33.*h.y);
+      prior+=s*(.0081*wobble+.0048*sin(111.7*phase+4.971*h.z));
+      halfWidth*=1.03+.153*wobble;
+    }
   }
   let center=across*width;
   let x0=center+prior;
@@ -133,11 +140,77 @@ fn lipNoise(x:f32,phase:f32)->f32{
   let height=lipNoise(x0,phase);
   let wave=height*(1.-smoothstep(.034,.47,s))+.037*above+.028*sin(16.*elapsed+6.31*phase+7.*x0)*(1.-atEdge);
   let y=wave-.049-.062*(1.-smoothstep(.0,.497,s))*atEdge+yaw*.053-lip.y*s*(.059+.941*s);
-  let p=lip+vec3f(x,y,z);
-  return FallV(view.vp*vec4f(p,1.),p,vec2f(u,elapsed),id,vec3f(x0+select(0.,u*halfWidth,thread),phase,halfWidth));
+  var p=lip+vec3f(x,y,z);
+  var liquid=vec4f(1.,.074,.21,.0);
+  var coordinate=x0+select(0.,u*halfWidth,thread);
+  if(jetArea.run.x>.0&&elapsed>-.09){
+    // Sample the measured front and rear edge of the FLIP sheet in world XY.
+    // Stretch the material in the falling direction as its cross-section narrows.
+    let p0=clamp((p.xy-jetArea.upper.xy)*jetArea.upper.zw,vec2f(.01),vec2f(.99));
+    let ribbon=textureSampleLevel(curtain,waveSampler,p0,0,0.);
+    let flow=textureSampleLevel(curtain,waveSampler,p0,1,0.);
+    let weight=smoothstep(-.056,.096,elapsed)*smoothstep(-.15,.112,p.y);
+    let density=clamp(flow.w,.0,1.);
+    let wet=smoothstep(.004,.047,ribbon.z)*density;
+    let depthRatio=select(clamp(depth+.5,.06,.94),.116+.868*h.z,thread);
+    let targetZ=mix(ribbon.y,ribbon.x,depthRatio);
+    let range=clamp(targetZ-p.z,-.235,.235);
+    let rough=select(.013,.028,thread)*ribbon.w;
+    p.z+=weight*(range*(.21+.779*wet)*smoothstep(.015,.18,density)+rough*sin(18.*phase+21.*coordinate));
+    p.x+=weight*(.019*(flow.x-.125)*wet+.013*ribbon.w*cos(phase*13.64+8.*x0));
+    let widthChange=smoothstep(.07,.898,s);
+    coordinate+=(flow.x-.12)*.089*weight*wet-.007*widthChange*flow.z;
+    liquid=mix(liquid,vec4f(density,ribbon.z,ribbon.w,clamp(-flow.y*.109,.0,1.2)),weight);
+  }
+  return FallV(view.vp*vec4f(p,1.),p,vec2f(u,elapsed),id,vec3f(coordinate,phase,halfWidth),liquid);
 }
 // Fine strands are stretched by gravity. The lower foot is more transparent
 // and reveals the rock through narrow air gaps in the sheet.
+// Close to the foot of a cascade the faster front has stretched into
+// separate water filaments. Evaluate their cylindrical reflection across
+// the width of each strand, moving the necks at the parcel travel speed.
+fn ligament(i:FallV)->vec4f{
+  let id=f32(i.id);
+  let h=random3(vec3f(id,17.31,id*1.937));
+  let s=i.st.y;
+  let launch=i.material.y;
+  let u=i.st.x;
+  let width=i.material.z;
+  let D=distance(view.eyeTime.xyz,i.p);
+  let px=D/max(1.,view.flags.z);
+  let lod=clamp(log2(max(.5,px*167.)),0.,5.);
+  let extended=smoothstep(.131,.847,s);
+  let sheet=i.liquid;
+  let l=vec2f(h.y+.014*launch,.606*launch+h.z);
+  let a=textureSampleLevel(aeration,waveSampler,l,lod);
+  let b=textureSampleLevel(aeration,waveSampler,vec2f(h.y+.031*u,1.594*launch+.237*h.z),lod);
+  let edge=1.-smoothstep(.523,.995,abs(u)+.365*(b.x-.5)+.187*(a.z-.5));
+  let chord=1.-abs(u);
+  let top=smoothstep(.061,.62,s);
+  let pulse=sin(33.47*launch+81.7*h.y)+.67*cos(74.*launch+18.*h.x);
+  let gate=smoothstep(.363,.751,.42*a.r+.325*b.r+.258*a.z+.162*pulse-.013*extended+.051*sheet.z);
+  let lobe=(h.z-.5)*.88+.236*pulse+.477*(a.r-.5);
+  let line=exp(-9.*(u-lobe)*(u-lobe));
+  let key=smoothstep(.193,.748,.47*b.b+.28*a.z+.25*b.g);
+  let shininess=(.43+.751*key)*(.161+.533*line+.621*b.a);
+  let intensity=(.546+.566*b.g+.36*a.g)*(.652+.603*h.x);
+  let continuous=smoothstep(.197,.698,.431*sheet.x+.25*key+.36*a.g);
+  let alpha=(.064+.627*gate)*(.663+.338*line+.22*key)*min(1.,width/max(.0001,px*.779));
+  let bright=vec3f(.089,.155,.152)*(.65+intensity*.427)+vec3f(.391,.514,.552)*shininess*intensity;
+  let scatter=(.493+.531*extended)*(.248+.752*top)*(.465+.568*continuous);
+  let crossSection=edge*scatter*(.163+.836*gate)*(.794+.157*chord+.28*b.z);
+  // Necking breaks a ribbon before it reaches the pool. The thin film
+  // between successive beads transmits the colour of the cliff behind it.
+  let fractureNoise=textureSampleLevel(aeration,waveSampler,vec2f(.071*u+h.z+.012*a.g,2.37*launch),lod+.41);
+  let event=sin(78.47*launch+33.*h.y)+.518*cos(139.12*launch+8.26*h.z);
+  let bead=smoothstep(.224,.793,.522*fractureNoise.r+.186*fractureNoise.b+.297*a.r+.256*event);
+  let widthFactor=1.-smoothstep(.421,.608,abs(i.p.x-lip.x-flightX(s)));
+  let diffuse=mix(vec3f(.132,.196,.182),bright,.727);
+  let split=(.073+.918*bead)*(.198+.802*widthFactor);
+  let a0=alpha*crossSection*split*smoothstep(.01,.313,s)*smoothstep(-.043,.16,i.p.y);
+  if(a0<.004||submerged(i.p)){discard;}
+  return vec4f(airFog(diffuse,D),min(.84,a0));
+}
 fn shadeFall(i:FallV)->vec4f{
   let thread=i.id>=4u;
   let fine=i.id>=19u;
@@ -182,7 +255,7 @@ fn shadeFall(i:FallV)->vec4f{
   let specular=smoothstep(.306,.871,b.a+.23*c.a-.13);
   let m=select(1.,.68,fine);
   var alpha=edge*m*sheet*fissure*source*(.54+contrast);
-  alpha*=(.94+.12*lipZone-.21*s*s)*(.203+1.184*breather)*(.15+.89*split);
+  alpha*=(.94+.12*lipZone-.21*s*s)*(.203+1.184*breather)*(.236+.792*split);
   let cavitation=clamp(.28*veil+.47*contrast+.25*source,0.,1.);
   let hue=mix(vec3f(.183,.269,.272),vec3f(.341,.464,.452),lipZone);
   let contour=.52+.96*contrast;
@@ -195,10 +268,10 @@ fn shadeFall(i:FallV)->vec4f{
   let lensing=.45+.29*aligned.b+.27*sheen.g+.39*filaments.b;
   linear*=.761+.378*smoothstep(.27,.66,lensing-.391);
   let impact=smoothstep(.72,1.06,s);
-  let lower=smoothstep(.622,.924,s);
+  let lower=smoothstep(.638,.945,s);
   let stripe=1.-.632*ridge(warp+.104+.046*sin(8.*clock+4.21)+.113*beltNoise,.128);
   let foamPath=smoothstep(.208,.736,tuft+.172*(sheen.a-.5)+.183*(aligned.b-.5));
-  alpha*=mix(1.,.738*stripe*(.68+.61*foamPath),lower);
+  alpha*=mix(1.,.876*stripe*(.68+.61*foamPath),lower);
   alpha+=edge*impact*(.008+.029*specular)*select(1.,.225,thread);
   linear*=1.119+.053*lower-.217*lipZone;
   linear*=1.+lower*(.86*(foamPath-.43)+.47*(sheen.g-.49));
@@ -208,7 +281,7 @@ fn shadeFall(i:FallV)->vec4f{
   alpha*=.984+.459*(streaks.r-.5)+.117*brightDots;
   let lightShaft=ridge(x-.181+.041*pack.r,.14);
   let glade=ridge(x+.134,.109);
-  let shimmer=clamp(.77+.44*streaks.y,0.,1.14);
+  let shimmer=clamp(.808+.377*streaks.y,0.,1.14);
   linear*=(.98+.123*lightShaft+.036*glade)*shimmer;
   alpha*=1.+.046*lightShaft+.037*s;
   let bodyWeight=(1.-lipZone);
@@ -218,7 +291,7 @@ fn shadeFall(i:FallV)->vec4f{
   let fineAir=bodyWeight*(.625+.375*lower);
   if(i.id==0u){
     alpha+=edge*fineAir*(.062+.072*coreGlow+.037*lightShaft);
-    linear=mix(linear,hazeCore,.251*fineAir);
+    linear=mix(linear,hazeCore,.193*fineAir);
   }
   linear=mix(linear,hazeCore*(.476+.36*lightWrap),fineAir*.157);
   // Parcels issuing at the same transverse position share a cleft in
@@ -242,8 +315,130 @@ fn shadeFall(i:FallV)->vec4f{
   }else{
     alpha*=smoothstep(-.046,.21,i.st.y);
   }
+  // The fast lower sheet separates into darker fluid and glints. Keep
+  // the vertical channels coherent as a packet accelerates down the face.
+  let lace=clamp(.317*gleam.r+.326*filaments.r+.357*aligned.b,.0,1.);
+  let pour=1.-smoothstep(.08,.37,i.p.y);
+  let holes=smoothstep(.397,.794,lace+.398*(pack.g-.51));
+  let falloff=1.-.195*lower-.076*bodyWeight;
+  linear*=falloff*(.928+.15*holes);
+  linear+=vec3f(.323,.419,.391)*pow(saturate(sheen.r*streaks.b*1.69),4.)*impact;
+  // Diffuse skylight returning from fine air bubbles lifts the
+  // translucent core most strongly below the breakup point.
+  linear+=vec3f(.025,.027,.026)*bodyWeight*(.628+.708*lower)*(1.-smoothstep(.122,.467,linear.g));
+  alpha*=1.002-.317*pour+.066*lower*(clumps-.56);
+  if(jetArea.run.x>.0){
+    let fl=i.liquid;
+    let thin=saturate(.11+.64*fl.x+.27*smoothstep(.002,.098,fl.y));
+    let fraction=fl.z*fl.x;
+    let through=smoothstep(.04,.71,s);
+    let airy=(.36+.64*thin)*(.918+.165*through);
+    let openFront=smoothstep(.0,.235,fl.x)*smoothstep(.034,.61,fl.z);
+    let stretch=smoothstep(.221,.96,fl.w);
+    let hi=.446*aligned.a+.292*filaments.a+.262*pack.g;
+    let ragged=smoothstep(.16,.71,hi+.18*c.a);
+    let wavelet=waterTile(vec2f(1024.,1024.),512.,vec2f(i.material.x*1.04,phase*.84),.47);
+    let bead=wavelet.r*1.62+.112;
+    alpha*=mix(.599+.511*thin,.274+.907*airy,through);
+    alpha*=1.+.109*fraction+.19*openFront*(ragged-.52)+.31*stretch*(bead-.574);
+    linear*=.957+.086*fl.x+.16*fraction+.268*stretch*(bead-.573);
+    linear+=vec3f(.123,.176,.181)*ragged*fl.z*stretch*(.122+.72*specular);
+  }
+  // The falling surface stretches and sheds beads. A pair of phase fields
+  // share the same launch time across neighbouring threads. The fine creases
+  // are lit by the narrow strip of sky above the ravine.
+  let flight=smoothstep(.11,.86,s);
+  let backlit=.59+.41*smoothstep(.4,.915,s);
+  let bodyX=i.p.x-lip.x-flightX(s);
+  let fieldT=clock+(.012+.038*flight)*(pack.x-.5)+.036*bodyX;
+  let parcel0=vec2f(bodyX+.014*(sheen.z-.5)+.025*(aligned.z-.5),fieldT);
+  let foldA=textureSampleBias(aeration,waveSampler,parcel0*vec2f(1.31,2.85),-.66);
+  let parcel1=parcel0+vec2f(.0091,.0029)*(foldA.zx-.5)+vec2f(.037,.0069)*h.yz;
+  let foldB=textureSampleBias(aeration,waveSampler,parcel1*vec2f(.955,3.39),-.79);
+  let beadUV=vec2f(bodyX+.024*(foldA.r-.5)+.008*foldB.b,clock+.021*(pack.r-.5));
+  let beads=textureSampleBias(aeration,waveSampler,beadUV*vec2f(1.63,4.22),-.718);
+  let lanes=smoothstep(.287,.71,.58*foldA.z+.42*aligned.r+.264*(foldB.r-.5));
+  let breakMask=smoothstep(.208,.584,.483*foldA.x+.328*foldA.z+.189*foldB.y+.135*(rake-.5));
+  let film=select(.62,.43,thread);
+  let cliff=smoothstep(.212,.657,.66*foldA.b+.341*pack.r+.28*(foldB.x-.5));
+  let glintWave=clamp((beads.a-.157)*1.87+1.104*(foldB.y-.5)+.614*(foldA.b-.5),.0,1.);
+  let glancing=smoothstep(.253,.876,glintWave+.171*(sheen.z-.5));
+  let glitter=glancing*glancing*(.447+.496*lanes+.576*beads.r);
+  let satins=smoothstep(.496,.85,foldA.g*.546+foldB.r*.267+foldB.g*.187);
+  let broken=flight*backlit;
+  let skinWobble=(.728+.432*cliff+.403*(foldA.y-.5)+.387*(foldB.z-.5));
+  let sunVal=pow(saturate(.743*foldB.a+.281*beads.g+.15*(sheen.g-.5)),2.5);
+  let pearls=(.538*glitter+sunVal*.93+.239*satins)*(.597+.662*flight);
+  let lit=vec3f(.891,.969,1.)*pearls;
+  let gapFactor=mix(1.,.344+.868*breakMask,broken);
+  let central=1.-smoothstep(.33,.52,abs(arc));
+  alpha*=mix(1.,skinWobble*gapFactor, .598+.37*flight);
+  alpha+=edge*m*(.012+broken*.012)*central*film+.061*pearls*edge*m;
+  let teal=vec3f(.099,.149,.134)+.049*foldA.z;
+  linear=mix(linear,teal,(.123+.246*flight)*central);
+  linear*=mix(.918,.786,flight)*(.841+.316*cliff+.314*(foldB.b-.5)+.439*(foldA.g-.5));
+  linear+=lit*(.299+.153*flight)+vec3f(.024,.034,.029)*pow(saturate(foldA.y*1.39),4.);
+  let arched=bodyX+.029*sin(fieldT*11.37+bodyX*10.)+.022*(pack.b-.5)+.031*(foldA.b-.5);
+  let gapA=ridge(arched+.126+.062*sin(4.78*fieldT),.085+.057*flight);
+  let gapB=ridge(arched-.241+.045*cos(8.29*fieldT),.043+.014*flight);
+  let valley=saturate(gapA+.632*gapB);
+  let erosive=smoothstep(.129,.65,s)*(.578+.35*flight);
+  let cool=vec3f(.939,1.005,1.007);
+  let prism=.892+.143*cliff;
+  linear*=cool*prism*(1.061-.277*erosive*valley);
+  alpha*=1.-erosive*(.043+.356*valley);
+  let scattered=vec3f(.152,.197,.196)*(.768+.36*aligned.r+.216*sheen.b);
+  linear=mix(linear,scattered,.082+.087*flight);
+  linear+=vec3f(.009,.014,.009)*flight;
+  let gladeLight=.751+.289*cliff+.17*sheen.z;
+  let lipHighlight=1.-smoothstep(.171,.49,s);
+  linear*=1.+.097*lipHighlight-.078*flight*gladeLight;
+  let cascades=smoothstep(.266,.771,.42*pack.r+.198*foldB.z+.382*sheen.x);
+  alpha*=1.+.37*(cascades-.483);
+  linear=mix(linear,vec3f(.14,.237,.213)*gladeLight,.096*lower);
+  alpha*=1.+.094*bodyWeight+.062*lower;
+  alpha+=edge*lower*.006;
+  // Correlated gaps accelerate with the water. Their changing cross-section
+  // modulates all overlapping optical layers, exposing the ledge behind them.
+  let strain=smoothstep(.559,.91,s);
+  let pull=.139+.18*lipHighlight+.553*strain;
+  let twisting=bodyX+.028*sin(8.611*clock+bodyX*16.)+.018*(foldA.b-.5);
+  let charge=textureSampleBias(aeration,waveSampler,vec2f(1.697*twisting,.973*clock),-.427);
+  let finger=smoothstep(.246,.747,.389*charge.b+.272*charge.r+.116*aligned.g+.229*pack.r);
+  let neck=(finger-.541)*pull;
+  let string=ridge(arched-.057-.043*cos(clock*4.75),.043);
+  linear*=max(.387,.988+.758*neck+.172*strain*string);
+  alpha*=max(.167,.968+1.429*neck+.218*strain*string);
+  // An aerated filament narrows where consecutive parcels diverge.
+  // Keep a faint specular thread in the resulting window.
+  let necking=smoothstep(.517,.856,s)*(.764+.236*strain);
+  let axis0=bodyX+.021*sin(clock*9.563+3.18*bodyX)+.023*(foldB.b-.5);
+  let seamA=ridge(axis0+.225+.028*cos(clock*6.59),.071+.046*strain);
+  let seamB=ridge(axis0-.115+.034*sin(clock*4.11),.041+.048*strain);
+  let opening=necking*(.584*seamA+.116*seamB+.134*valley);
+  let emptiness=saturate(.102*necking+.964*opening*(1.237-.69*finger));
+  let glitterRim=smoothstep(.337,.73,.437*satins+.476*glitter+.326*sunVal);
+  alpha*=max(.217,1.-emptiness*(1.-.413*glitterRim))*(1.-.096*strain*(1.-.71*glitterRim));
+  linear*=1.+.023*flight-.111*necking-.267*opening;
+  linear+=vec3f(.431,.501,.523)*glitterRim*opening;
+  // Scattering across the fine channels in the fast part of the fall.
+  // Broad, compressed filaments remain legible against the dark rock.
+  let dispersed=flight*smoothstep(.23,.795,s);
+  let porous=glitterRim*.41+.331*finger+.247*lanes;
+  let diffusion=vec3f(.171,.216,.227)*(.754+.487*porous);
+  linear=mix(linear,diffusion,.198*dispersed);
+  let swollen=dispersed*(1.-smoothstep(.063,.318,i.p.y));
+  let thickness=dispersed*ridge(bodyX+.024+.046*charge.g,.217)*(.331+.612*porous);
+  alpha=alpha*(1.-.122*dispersed-.197*swollen)+thickness*edge*m*.065;
+  let transition=smoothstep(.0,.228,i.p.y)*(1.-smoothstep(.336,.798,i.p.y));
+  linear*=1.-.126*transition;
   if(submerged(i.p)||alpha<.007){discard;}
   return vec4f(airFog(linear,distance(view.eyeTime.xyz,i.p)*.8),min(.932,alpha));
+}
+@fragment fn fsFilament(i:FallV)->@location(0) vec4f{return ligament(i);}
+@fragment fn fsSkyFilament(i:FallV)->@location(0) vec4f{
+  if(i.pos.z>textureLoad(sceneDepth,vec2i(i.pos.xy),0)){discard;}
+  return ligament(i);
 }
 @fragment fn fsFall(i:FallV)->@location(0) vec4f{return shadeFall(i);}
 @fragment fn fsFreeFall(i:FallV)->@location(0) vec4f{
@@ -265,11 +460,16 @@ struct Burst {
   age:f32,
   speed:f32,
   lift:f32,
-  seed:f32
+  seed:f32,
+  foot:vec4f
 }
 // Adjacent parcels in each blow of a wave share a launch position, angle
 // and impulse. Each fresh impact has its own footing on the rocky bed.
 fn burst(id:u32,seconds:f32)->Burst{
+  if(jetArea.run.x>.5){
+    let a=launch[id*3u];let b=launch[id*3u+1u];
+    return Burst(a.xy,a.zw,vec2f(-a.w,a.z),b.x,b.y,b.z,b.w,launch[id*3u+2u]);
+  }
   let j=f32(id);
   let l=random3(vec3f(4.191,j,j*.19+.721));
   let time=seconds*(.911+.437*l.z)+l.x*21.7;
@@ -282,7 +482,7 @@ fn burst(id:u32,seconds:f32)->Burst{
   let x=dir.x*(.303+.441*g.x);
   let foot=plunge+vec2f(x+.415*(h.z-.5)+.029,dir.y*.193+.196*g.y+.024);
   let strength=.76*h.x*h.x+.24*l.y;
-  return Burst(foot,dir,side,age,1.473+1.32*g.z+.49*strength,1.087+1.623*strength,g.y);
+  return Burst(foot,dir,side,age,1.473+1.32*g.z+.49*strength,1.087+1.623*strength,g.y,vec4f(.0));
 }
 fn spout(jet:Burst,v:vec2f)->vec3f{
   let fly=v.y;
@@ -309,30 +509,30 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
   if(id<146u){
     // Slowly drifting mist hangs above the rapidly changing sprays.
     age=fract(g.x+now*(.19+.34*h.y));
-    let center=plunge+dir*(.149+age*(.54+g.y*.96)) + vec2f(.84*(h.z-.5),.21*age);
+    let center=plunge+dir*(.173+age*(.73+g.y*1.14)) + vec2f(1.12*(h.z-.5)-.034,.28*age);
     p=vec3f(center.x,.021+age*(.13+.77*g.z),center.y);
-    radius=vec2f(.56,.316)*(.67+.83*age)*(.61+g.x*.84);
-    alpha=(.0096+.0139*h.y)*smoothstep(0.,.24,age)*(1.-smoothstep(.27,.98,age));
+    radius=vec2f(.529,.361)*(.67+.83*age)*(.61+g.x*.84);
+    alpha=(.0073+.0116*h.y)*smoothstep(0.,.24,age)*(1.-smoothstep(.27,.98,age));
     kind=0.;
   }else if(id<15150u){
     // Spume pulled off each side of the jet. The short exposure is enough
     // to resolve individual glints, while the fast drops still leave trails.
-    let life=.84+.072*g.y;
+    let life=.856+.072*g.y;
     let a=now/life+h.x;
     age=fract(a)*(.97+.03*fract(a));
     let j=random3(vec3f(floor(a),h.xy*341.));
     let k=age*age;
     let across=h.z*2.-1.;
-    let strand=select(across,sign(across)*(.78+.235*j.y),g.x>.79);
-    let vx=(g.z-.5)*(.041+.219*j.x);
+    let strand=select(across,sign(across)*(.747+.246*j.y),g.x>.808);
+    let vx=(g.z-.5)*(.051+.218*j.x);
     let vz=.858+.339*g.x+.199*(j.z-.5);
     let x=strand*widthAt(age)+flightX(age)+vx*k+.011*sin((a-age)*6.+strand*15.);
     let y=lipNoise(x,-now+fract(a)*life)-.078-(lip.y+.058)*(.059*age+.941*k);
     p=lip+vec3f(x,y,vz*age+.08*sin(8.*strand)-.03+.191*j.z);
     velocity=vec3f(vx*2.*age+.14,-lip.y*(.059+1.882*age),vz);
-    let size=.00078+.0048*g.z*g.z+.00092*j.z;
-    radius=vec2f(size,size+.0012+age*(.0026+.0109*h.y));
-    alpha=(.077+.348*g.y)*smoothstep(-.005,.082,age)*(.76+.59*j.x);
+    let size=.00084+.00413*g.z*g.z+.00104*j.z;
+    radius=vec2f(size,size+.0011+age*(.00361+.00941*h.y));
+    alpha=(.121+.457*g.y)*smoothstep(-.005,.082,age)*(.76+.59*j.x);
     kind=1.;
   }else if(id<19350u){
     // A short throw off the lip before the current turns downward.
@@ -350,6 +550,28 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
     radius=vec2f(size,size+.0041*length(velocity));
     alpha=(.031+.074*g.y)*(1.-smoothstep(.49,1.,age));
     kind=1.;
+  }else if(id>=31830u){
+    let jet=burst((id-31830u)%45u,now);
+    // The release time stays fixed for each particle. Motion after
+    // release includes gravity, the speed of the lip and a little drag.
+    let born=.072+.376*h.y;
+    let a=jet.age-born;
+    if(a<=0.||a>.529){
+       return PlumeV(vec4f(2.,2.,2.,1.),vec3f(0.),vec2f(.0),vec4f(.0));
+    }
+    let interval=.167+.177*jet.lift+.059*jet.seed;
+    let t=a*interval;
+    let point=rimAt(jet,vec2f(.163+.674*h.x,.334+.586*g.z),born);
+    let release=jet.dir*(.714+.687*g.y)*jet.speed+jet.axis*((h.x-.5)*.601+g.z-.5);
+    let speed=jet.lift*(.768-1.364*point.fly+.441*h.z+.046*jet.foot.w);
+    let scale=(1.-exp(-.938*t))/ .938;
+    p=point.p+vec3f(release.x,speed,release.y)*scale-vec3f(.0,4.905*t*t,.0);
+    velocity=vec3f(release.x,speed-9.81*t,release.y);
+    let size=(.00088+.00261*g.x*g.x+.00108*h.z)*(1.+.279*jet.foot.w);
+    radius=vec2f(size,size+.001451*length(velocity));
+    age=saturate(a*1.91);
+    alpha=(.344+.415*g.x)*smoothstep(.0,.14,age)*(1.-smoothstep(.49,1.,age))*(.243+.943*point.coverage);
+    kind=2.;
   }else{
     // Fragments of each breaking wave follow short ballistic arcs.
     let jet=burst((id-19350u)%45u,now);
@@ -359,12 +581,34 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
     let t=age*lift*.20387;
     let ray=jet.dir*(.662+.76*h.x)*jet.speed+jet.axis*(1.58*g.x-.79);
     let pos=jet.origin+ray*t+jet.axis*(h.y-.5)*.41;
-    p=vec3f(pos.x,.007+t*(lift-4.905*t),pos.y);
+    var carry=vec4f(.0);
+    if(jetArea.run.x>.5){carry=rollAt(pos);}
+    let follow=1.-.724*4.*age*(1.-age);
+    p=vec3f(pos.x,.007+t*(lift-4.905*t)+jet.foot.x*(1.-follow),pos.y)+follow*carry.xyz;
     velocity=vec3f(ray.x,lift-9.81*t,ray.y);
     let size=.00092+.00367*g.z*g.z;
-    radius=vec2f(size,size+.00094*length(velocity));
-    alpha=(.293+.492*h.y)*smoothstep(.0,.088,phase)*(1.-smoothstep(.69,1.,phase));
+    radius=vec2f(size,size+.000739*length(velocity));
+    alpha=(.147+.386*h.y)*smoothstep(.0,.088,phase)*(1.-smoothstep(.69,1.,phase));
     kind=2.;
+  }
+  if(jetArea.run.x>.0){
+    // Reserve only an unresolved fraction for sub-pixel spray below the
+    // simulation spacing. The measured tracks carry the large drops.
+    if(kind==0.){alpha*=.563;}
+    else if(kind==1.){
+      let section=clamp((p.xy-jetArea.upper.xy)*jetArea.upper.zw,vec2f(.008),vec2f(.992));
+      let sheet=textureSampleLevel(curtain,waveSampler,section,0,0.);
+      let wind=textureSampleLevel(curtain,waveSampler,section,1,0.);
+      let weight=smoothstep(.057,.446,wind.w);
+      p.z+=.618*weight*clamp(sheet.x-p.z,-.227,.227);
+      velocity=mix(velocity,wind.xyz,weight);
+      radius*=vec2f(.906,1.202);
+      let tension=abs(p.z-sheet.x);
+      let tip=1.-smoothstep(.19,.84,age);
+      let k=.394-.227*tip+.291*sheet.w+.124*(1.-weight);
+      let packet=smoothstep(.045,.374,(g.z+.47*h.z-.562));
+      alpha*=k*(.286+.384*packet+.491*smoothstep(.013,.092,tension));
+    }
   }
   let eye=unit3(view.eyeTime.xyz-p);
   let right=unit3(cross(velocity,eye));
@@ -385,21 +629,103 @@ fn shadePlume(i:PlumeV)->vec4f{
     let q=vec2f(i.uv.x-.21*i.attr.z,i.uv.y-.288*i.attr.z)+vec2f(i.attr.y);
     let n=mistNoise(.31*q,.81)*.71+mistNoise(.98*q,.3)*.29;
     alpha*=a*smoothstep(.1,.73,n)*1.54*smoothstep(.0,.142,i.p.y);
-    col=vec3f(.246,.305,.308);
+    col=vec3f(.254,.361,.365);
   }else{
     let rim=dot(i.uv-vec2f(.29,.38),i.uv-vec2f(.29,.38));
-    let hot=.29+1.85*exp(-5.7*rim)+.53*i.attr.y;
-    col*=hot*select(.666,1.09,i.attr.w>1.5);
-    alpha*=1.16-.36*i.uv.y;
+    let hot=.307+1.878*exp(-5.2*rim)+.807*i.attr.y;
+    col*=hot*select(1.019,1.224,i.attr.w>1.5);
+    let lens=waterTile(vec2f(1408.,1536.),128.,vec2f((.5+.496*i.uv.x)*.25,.5-.497*i.uv.y),2.7);
+    alpha*=(.549+.517*a+.48*lens.a)*(1.-.306*i.uv.y);
   }
   return vec4f(airFog(col,distance(view.eyeTime.xyz,i.p)),min(1.,alpha));
 }
 @fragment fn fsPlume(i:PlumeV)->@location(0) vec4f{return shadePlume(i);}
+// A resolved droplet is a curved water lens. Retain the integrated
+// flight streak at a distance, and recover the transmitted scene and
+// glints from opposite sides of the drop when the lens is near it.
+fn dropOptics(screen:vec2f,p:vec3f,s:vec2f,shaded:vec4f,amount:f32)->vec4f{
+  let eye=view.eyeTime.xyz;
+  let d=distance(p,eye);
+  let sq=dot(s,s);
+  let weight=(1.-smoothstep(1.047,4.306,d))*amount;
+  if(weight<.001||sq>=1.){return shaded;}
+  let z=sqrt(max(.0001,1.-sq));
+  let screenP=screen/view.flags.yz;
+  let h=vec2f(1./view.flags.y,1./view.flags.z);
+  let radius=mix(3.1,16.8,1.-smoothstep(.05,2.48,d));
+  let a=screenP+s*vec2f(-1.,1.)*h*radius*(.93-.48*z);
+  let back=textureSampleLevel(sceneColor,screenSampler,clamp(a,vec2f(.002),vec2f(.998)),0.).rgb;
+  let rim=1.-z;
+  let fresnel=.021+.979*rim*rim*rim*rim;
+  let outside=vec3f(.748,.937,.946);
+  let focus=exp(-18.*dot(s-vec2f(.13,-.474),s-vec2f(.13,-.474)));
+  let dotSky=exp(-27.*dot(s-vec2f(-.35,.362),s-vec2f(-.35,.362)));
+  let film=vec3f(.072,.122,.104)*(.47+.387*z)+back*vec3f(.419,.631,.649);
+  let reflected=mix(film,outside,.094+.843*fresnel);
+  let caustic=.874*focus+2.68*dotSky;
+  let rgb=reflected+vec3f(.87,.931,.963)*caustic;
+  let clear=saturate(.386+.385*rim+.386*focus+.67*dotSky);
+  return mix(shaded,vec4f(rgb,shaded.a*clear),weight);
+}
 @fragment fn fsFreePlume(i:PlumeV)->@location(0) vec4f{
   if(i.pos.z>textureLoad(sceneDepth,vec2i(i.pos.xy),0)){discard;}
-  return shadePlume(i);
+  let shaded=shadePlume(i);
+  if(i.attr.w<.5){return shaded;}
+  let bead=dropOptics(i.pos.xy,i.p,i.uv,shaded,select(.637,.823,i.attr.w>1.5));
+  return vec4f(bead.rgb,bead.a*smoothstep(-.009,.034,surfaceGap(i.p)));
 }
 
+struct SprayRim {
+   p:vec3f,
+   fly:f32,
+   coverage:f32
+}
+// The advancing fan and the beads torn from it share a continuous
+// material coordinate. The necks travel from the base to the lip.
+fn rimAt(jet:Burst,st:vec2f,age:f32)->SprayRim{
+    let u=st.x*2.-1.;
+    let a=age;
+    let u2=u*u;
+    let firing=smoothstep(.01,.24,a)*(1.-smoothstep(.49,.843,a));
+    let height=.781+.219*firing;
+    let arc=vec2f(.193*u+.037*st.y,.185*st.y-.147*age)+jet.seed;
+    let tuft=textureSampleLevel(aeration,waveSampler,arc,.72);
+    let lace=sin(u*23.51+47.*jet.seed+3.72*a)+cos(u*11.7-jet.seed*23.-4.77*a);
+    let spin=jet.foot.z;
+    let shoulder=jet.foot.y;
+    let directed=jet.foot.w*.796;
+    let jetTip=smoothstep(.063,.381,a)*(1.-smoothstep(.468,.76,a))*directed;
+    let edgeJet=exp(-8.*(u-.49*spin)*(u-.49*spin));
+    let neck=.839+.209*(tuft.r-.5)+.108*lace+.138*spin*u;
+    let fly=st.y*min(.859,a*1.492)*(.826+.399*jet.seed)*mix(1.,neck,st.y*(1.-.416*jetTip));
+    let churn=.58*sin(7.4*u+fly*8.+21.*jet.seed)+.43*cos(16.*u-fly*11.+27.*jet.seed);
+    var p=spout(jet,vec2f(u,fly+.08*st.y*churn));
+    let skirt=1.-smoothstep(.471,.979,abs(u)+.191*(tuft.b-.5)+.118*churn);
+    let displace=.923+.127*sin(5.*u+8.*fly+19.*jet.seed)+.109*churn+.104*edgeJet*shoulder;
+    p.y=max(.0,p.y*(displace-.286*u2)*height*firing)+.014*churn+.068*(tuft.b-.5)*st.y;
+    // Preserve the dense root of the fan while the leading surface
+    // shears in the direction of the outgoing flow.
+    let jetReach=st.y*(.117*u+.042*sin(9.1*u-2.94*a+27.*jet.seed));
+    p+=vec3f(jet.dir.x*jetReach,.049*edgeJet*st.y*(.47+.46*lace),jet.dir.y*jetReach)*jetTip;
+    let parcel=clamp(flowUV(p.xz),vec2f(.013),vec2f(.987));
+    let roll=textureSampleLevel(parcels,waveSampler,parcel,.0);
+    let shear=textureSampleLevel(crests,waveSampler,parcel,.0);
+    let follow=smoothstep(.0,.99,1.-st.y);
+    if(jetArea.run.x>.5){
+       let curling=rollAt(p.xz);
+       p+=vec3f(curling.x,.0,curling.z)*follow;
+    }
+    let detach=smoothstep(.026,.79,st.y);
+    p.y+=mix(.949*roll.x,jet.foot.x*(.893+.16*edgeJet),detach);
+    p+=vec3f(jet.axis.x,.0,jet.axis.y)*(.047*spin*fly+.044*churn*shoulder*st.y);
+    let spread=(.61+.33*roll.w)*.023;
+    let ext=vec2f(jet.dir+.143*jet.axis)*(.041*churn-.032*st.y)+roll.yz*spread+clamp(shear.xy,vec2f(-1.),vec2f(1.))*st.y*.014;
+    p.x+=ext.x;p.z+=ext.y;
+    let tail=1.-smoothstep(.35+.109*churn+.069*edgeJet*shoulder+.222*jetTip,.961,st.y+.159*u2+.073*(tuft.g-.5));
+    let alpha=skirt*tail*firing*(.334+.69*height+.187*shoulder*edgeJet)*(.87+.28*churn)*(.84+.294*roll.w);
+
+    return SprayRim(p,fly,alpha*(1.+.218*jetTip));
+}
 // A rolling, aerated water surface with a second layer of explosive fans.
 @vertex fn vsCrest(@builtin(vertex_index) vi:u32,@builtin(instance_index) id:u32)->PlumeV{
   let tile=vi/6u;
@@ -412,22 +738,9 @@ fn shadePlume(i:PlumeV)->vec4f{
   var attr:vec4f;
   if(fan){
     let jet=burst(id-1u,t);
-    let u=st.x*2.-1.;
-    let a=jet.age;
-    let u2=u*u;
-    let firing=smoothstep(.01,.24,a)*(1.-smoothstep(.49,.843,a));
-    let height=.73+.27*firing;
-    let fly=st.y*min(.71,a*1.42);
-    let churn=.58*sin(7.4*u+fly*8.+21.*jet.seed)+.43*cos(16.*u-fly*11.+27.*jet.seed);
-    p=spout(jet,vec2f(u,fly+.08*st.y*churn));
-    let skirt=1.-smoothstep(.28,1.12,abs(u)+.092*churn);
-    let displace=.951+.139*sin(5.*u+8.*fly+19.*jet.seed)+.17*churn;
-    p.y=max(.0,p.y*(displace-.37*u2)*height*firing)+.021*churn;
-    let ext=vec2f(jet.dir+.143*jet.axis)*(.041*churn-.032*st.y);
-    p.x+=ext.x;p.z+=ext.y;
-    let tail=1.-smoothstep(.42+.181*churn,1.09,st.y+.31*u2);
-    let alpha=skirt*tail*firing*(.32+.72*height)*(.83+.23*churn);
-    attr=vec4f(alpha,jet.seed,fly,1.);
+    let point=rimAt(jet,st,jet.age);
+    p=point.p;
+    attr=vec4f(point.coverage,jet.seed,point.fly,1.+jet.foot.w);
   }else{
     let a=st.x*6.2831853;
     let dir=vec2f(cos(a),sin(a));
@@ -459,6 +772,7 @@ fn shadeCrest(i:PlumeV)->vec4f{
   let c=textureSample(waves,waveSampler,flow*1.1+.061*b.gb);
   let l=.41*a.r+.38*b.z+.21*b.y;
   let shatter=textureSampleBias(aeration,waveSampler,pos*3.83+.036*a.rg,-.32);
+  let normal=unit3(cross(dpdy(i.p),dpdx(i.p)));
   var coverage:f32;
   var rgb:vec3f;
   if(fan){
@@ -468,7 +782,44 @@ fn shadeCrest(i:PlumeV)->vec4f{
     let glitter=.093+.45*a.a+.63*b.a;
     let sparkle=.22+clots*.47+glitter;
     coverage=clamp(i.attr.x*air*(.055+.773*clots)*smoothstep(.18,.61,shatter.g+.18*shatter.r)*smoothstep(.0,.067,i.p.y),0.,.929);
-    rgb=vec3f(.432,.581,.563)*sparkle;
+    let age=i.attr.z;
+    let waveCoord=i.uv*vec2f(.358,.646)+vec2f(i.attr.y,.758*i.attr.y-age*.31);
+    let foamMap=waterTile(vec2f(1024.,1024.),512.,waveCoord+.013*shatter.rg,.616);
+    let ns=waterTile(vec2f(1536.,1024.),512.,waveCoord+.013*shatter.rg,.616).rg*2.-1.;
+    let veil=smoothstep(.089,.527,foamMap.r+.28*shatter.r-.137*age);
+    let airMix=clamp(.74*veil+.59*clots,.0,1.);
+    let skimming=pow(saturate(.54*ns.x+.77*ns.y+.46),8.);
+    let advected=vec2f(.261*i.uv.x+.017*b.b,.427*i.uv.y-.285*age)+vec2f(i.attr.y,.213*i.attr.y);
+    let s=textureSampleLevel(aeration,waveSampler,advected+.014*shatter.xy,.614);
+    let hold=.329*l+.271*s.r+.228*clots+.179*shatter.g+.169*(a.g-.5)+.146*ns.y;
+    let rim=smoothstep(.337,.719,hold-.217*age+.126*(s.a-.221));
+    let holes=smoothstep(.228,.603,foamMap.x+.178*veil+.139*(s.b-.42)+.141*abs(ns.x));
+    let n=unit3(normal+vec3f(.31*ns.y,.541*(a.g-.5),ns.x*.453));
+    let towards=unit3(view.eyeTime.xyz-i.p);
+    let spec=pow(saturate(abs(dot(n,unit3(view.sunDir.xyz+towards)))),32.);
+    let edgeGlow=pow(1.-saturate(abs(dot(n,towards))),2.);
+    let light=vec3f(.397,.538,.531)*(.632+.451*veil)*(.496+.801*sparkle);
+    coverage*=.087+.481*rim+.452*holes+.283*foamMap.x;
+    coverage*=.52+.648*airMix-.351*edgeGlow;
+    // The top of an expanding fan perforates before it sheds droplets.
+    let neck=smoothstep(.266,.823,i.uv.y+.183*(.46-a.b));
+    let pinholes=smoothstep(.26,.631,shatter.b*.36+s.g*.27+foamMap.r*.37+.164*(a.g-.5));
+    let peaks=smoothstep(.107,.26,i.p.y);
+    let jets=smoothstep(.374,.664,.27*shatter.g+.28*foamMap.x+.22*shatter.r+.17*s.b+.153*s.a+.164*(a.b-.58));
+    let laceFront=clamp(.671*neck+.673*peaks,.0,1.);
+    coverage*=1.-neck*(.926-.575*pinholes);
+    coverage*=mix(1.13,.245+.853*jets,laceFront);
+    let kinetic=(i.attr.w-1.)*.706;
+    let compact=smoothstep(.145,.407,i.uv.y)*(1.-smoothstep(.685,.963,i.uv.y));
+    let wall=compact*kinetic*(.372+.491*clots+.493*rim+.321*pinholes);
+    let holesInRim=smoothstep(.284,.667,.471*s.g+.396*shatter.r+.305*foamMap.r+.253*ns.g);
+    let stretching=smoothstep(.199,.801,i.uv.y+.146*age)*kinetic;
+    coverage=min(.791,coverage*(1.+.938*wall)+i.attr.x*wall*(.131+.253*holes)*(.478+.394*jets));
+    coverage*=1.-stretching*(1.-holesInRim);
+    coverage*=1.-.49*smoothstep(.341,.517,i.p.y)*(.398+.57*neck);
+    let slant=smoothstep(.121,.383,i.p.y)*smoothstep(.174,.61,i.uv.y);
+    coverage*=(.918+.137*pinholes)*(1.-.282*slant*(1.-.695*pinholes));
+    rgb=light*(1.+.167*wall)+vec3f(.794,.924,.968)*(.433*skimming+.676*spec+.228*edgeGlow);
   }else{
     let rough=.36*c.b+.241*b.g+.399*a.b;
     let lipLight=smoothstep(.0,.139,i.p.y);
@@ -477,6 +828,7 @@ fn shadeCrest(i:PlumeV)->vec4f{
     coverage=smoothstep(-.003,.069,i.p.y)*smoothstep(.0,.81,i.attr.x)*(.071+.701*breaker)*smoothstep(.11,.77,shatter.r+.31*shatter.g);
     rgb=vec3f(.285,.417,.385)*brightness+vec3f(.0,.035,.036);
   }
+  if(jetArea.run.x>.5){coverage*=.824*smoothstep(-.009,.042,surfaceGap(i.p));}
   if(submerged(i.p)||coverage<.006){discard;}
   return vec4f(airFog(rgb,distance(i.p,view.eyeTime.xyz)),coverage);
 }
@@ -484,7 +836,8 @@ fn shadeCrest(i:PlumeV)->vec4f{
 @fragment fn fsFreeCrest(i:PlumeV)->@location(0) vec4f{
   let rgba=shadeCrest(i);
   if(i.pos.z>textureLoad(sceneDepth,vec2i(i.pos.xy),0)){discard;}
-  return rgba;
+  let depth=unproject(i.pos.xy/view.flags.yz,textureLoad(sceneDepth,vec2i(i.pos.xy),0));
+  return vec4f(rgba.rgb,rgba.a*smoothstep(.0,.078,distance(depth,i.p)));
 }
 
 `;

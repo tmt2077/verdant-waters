@@ -128,7 +128,17 @@ function report(e){
   $('status').querySelector('p').textContent=e.message||'WebGPU 启动失败';
   notify('mistlake-error',{message:String(e.message||e)});
 }
+let riding;
 const api={
+  endTour(){
+    if(locked())document.exitPointerLock();
+    stopInteraction();setTour(false);shot=null;state.pebble.fill(0);
+  },
+  moveTo(view){
+    if(obstacles.resolve({x:view[0],y:view[1],z:view[2]},.18,true))return;
+    [state.x,state.y,state.z,state.yaw,state.pitch]=view;controls.zero();
+  },
+  gain(v){if(gpu)gpu.params.reflectionGain=v},
   releaseFrame(){gpu?.resize(4,4)},
   setQuality(value){
     if(level===value)return;
@@ -149,6 +159,7 @@ function layout(){
   if(!(w>0&&h>0&&gpu))return;
   const px=(mobile?[0,830000,1660000,2710000]:[0,990000,3250000,6200000])[level];
   const dpr=Math.min(devicePixelRatio*[0,.86,1,1.52][level],Math.sqrt(px/(w*h)),2.25,5000/Math.max(w,h))*scale;
+  gpu.params.quality=level;
   gpu.params.detail=[0,.67,1,1.38][level];
   gpu.params.mirrorScale=[0,.55,.88,1][level];
   const f=gpu.anchor.vfov*Math.PI/360;
@@ -237,7 +248,10 @@ function stoneStep(dt){
   if(q.elapsed>=q.time){
     q.x+=q.vx*q.time;q.z+=q.vz*q.time;q.y=0;
     if(obstacles.floor(q.x,q.z)>-.02){endShot();return}
-    splash(q.x,q.z,(.82+q.power*.52)*Math.pow(.84,q.count));q.count++;
+    const force=(.82+q.power*.52)*Math.pow(.84,q.count);
+    splash(q.x,q.z,force);
+    parent.waterPlay?.worlds.lake?.spray.burst(q.x,q.z,force,17,'stone',[q.vx,q.vy-9.81*q.time,q.vz]);
+    q.count++;
     const record=q.count>best;
     if(record){
       best=q.count;
@@ -271,7 +285,11 @@ function draw(){
     $('stone').title=dive?'吐泡泡 (Enter)':'打水漂 (Enter)';
   }
   const eyeY=Math.sign(state.y||1)*Math.max(.013,Math.abs(state.y));
-  gpu.draw([state.x,eyeY,state.z],state.yaw,state.pitch,state.time,state.vfov,{ripples,pebble:state.pebble});
+  const activity=parent.waterPlay?.worlds.lake;
+  if(activity)ripples.push(...activity.impacts);
+  if(activity?.active&&riding){
+    gpu.draw(riding.slice(0,3),riding[3],riding[4],state.time,riding[5],{ripples,pebble:state.pebble});
+  }else gpu.draw([state.x,eyeY,state.z],state.yaw,state.pitch,state.time,state.vfov,{ripples,pebble:state.pebble});
 }
 function tick(now){
   frame=0;
@@ -292,7 +310,10 @@ function tick(now){
   }
   const was=state.y;
   let velocity=0;
-  if(tourTime>=0){
+  const outing=parent.waterPlay;
+  riding=outing?.step('lake',dt,null,canvas.width/canvas.height);
+  if(outing?.worlds.lake?.active){}
+  else if(tourTime>=0){
     tourTime+=dt;
     tourPose(tourTime,state);
     obstacles.resolve(state);
@@ -302,7 +323,7 @@ function tick(now){
   if(Math.abs(state.y)<.23&&velocity>.19&&state.time>trailAt){
     splash(state.x,state.z,.36,true);trailAt=state.time+.24;
   }
-  const idle=reduced&&tourTime<0&&state.recent<=0&&!shot&&velocity<.001;
+  const idle=reduced&&!riding&&tourTime<0&&state.recent<=0&&!shot&&velocity<.001;
   state.time+=dt*(idle ? .48 : 1.);
   state.recent=Math.max(0,state.recent-dt);
   state.activity+=(Math.min(1,velocity*.47)-state.activity)*(1-Math.exp(-dt*4.6));
@@ -484,7 +505,7 @@ api.ready=(async()=>{
   gpu.device.lost.then(({reason,message})=>{if(reason!=='destroyed'){pause(true);report(Error(message||'WebGPU 连接已断开'))}});
   origin=pose(gpu.anchor);
   Object.assign(state,origin);
-  obstacles=collision(gpu.grid);controls=pilot(state,keys,obstacles);
+  obstacles=collision(gpu.grid);parent.waterPlay?.mountLake(obstacles);controls=pilot(state,keys,obstacles);
   layout();
   if(canvas.clientWidth&&canvas.clientHeight&&!paused){
     for(let i=0;i<4;i++)draw();

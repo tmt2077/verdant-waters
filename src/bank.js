@@ -83,7 +83,7 @@ export const sizes=names=>names.reduce((n,name)=>n+catalog[name].reduce((s,x)=>s
 function assemble(name,progress){
   if(!Object.hasOwn(catalog,name)||!secret)throw Error('缺少场景访问凭据。');
   const track=(id,n)=>{received.set(id,Math.max(received.get(id)||0,n));progress([...received].filter(([k])=>k.startsWith(name+'/')).reduce((s,a)=>s+a[1],0))};
-  return Promise.all(catalog[name].map((_,idx)=>schedule(()=>chunk(name,idx,track),['lakeWorld','lakeMaterials','cover'].includes(name)))).then(pieces=>{
+  return Promise.all(catalog[name].map((_,idx)=>schedule(()=>chunk(name,idx,track),['cover','mistCover'].includes(name)))).then(pieces=>{
     if(pieces.length===1)return pieces[0];
     const out=new Uint8Array(pieces.reduce((s,b)=>s+b.byteLength,0));let offset=0;
     for(const b of pieces){out.set(new Uint8Array(b),offset);offset+=b.byteLength}

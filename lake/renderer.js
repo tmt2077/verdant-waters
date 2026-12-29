@@ -35,11 +35,13 @@ function inside(planes,p,r) {
   }
   return true;
 }
+import {layerSource} from '../src/fluid-material.js';
+import {createWake,WAKE_FLOATS,wakeWGSL,wakeStruct} from '../src/wake.js';
 import frame from './frame.wgsl';
 import grove from './grove.wgsl';
 import surface from './surface.wgsl';
 import optics from './optics.wgsl';
-const source=file=>({'frame.wgsl':frame,'grove.wgsl':grove,'surface.wgsl':surface,'optics.wgsl':optics})[file];
+const source=file=>({'frame.wgsl':frame,'grove.wgsl':grove,'surface.wgsl':surface.replace('/* WAKE TYPES */',wakeStruct).replace('/* WAKE SAMPLING */',wakeWGSL('skips.trail')),'optics.wgsl':optics})[file];
 // ML_Basin uses a nonuniform Cartesian lattice. The shared heightfield
 // already carries every position, so reconstruct the original 20-byte
 // vertices and both indexed windings without shipping a duplicate copy.
@@ -85,7 +87,7 @@ export async function openLake(canvas,progress=()=>{}) {
   };
   const shaderTask=async()=>{
     const [head,...shaders]=await Promise.all(['frame.wgsl','grove.wgsl','surface.wgsl','optics.wgsl'].map(source));
-    return Promise.all(shaders.map((s,k)=>makeShader(['Grove','Water','Film'][k],head+'\n'+s)));
+    return Promise.all(shaders.map((s,k)=>makeShader(['Grove','Water','Film'][k],head+'\n'+(k===1?layerSource(true)+'\n':'')+s)));
   };
   progress(.05);
   const [[terrain,water,lens],geometry,shading,world,maps]=await Promise.all([
@@ -100,11 +102,11 @@ export async function openLake(canvas,progress=()=>{}) {
   const layout=entries=>device.createBindGroupLayout({entries});
   const bind=(layout,resources)=>device.createBindGroup({layout,entries:resources.map((resource,binding)=>({binding,resource})).filter(e=>e.resource)});
   const common=layout([uniform(0),sampler(1),tex(2,'depth'),tex(3,'depth'),sampler(4,'comparison'),tex(5),tex(6),tex(7),tex(8),tex(9),
-    {binding:10,visibility:F,texture:{sampleType:'float',viewDimension:'3d'}},sampler(11)]);
+    {binding:10,visibility:F,texture:{sampleType:'float',viewDimension:'3d'}},sampler(11),tex(12,'depth')]);
   const sunLayout=layout([uniform(0),sampler(1)]);
   const matLayout=layout([tex(0),tex(1),uniform(2)]);
   const fogLayout=layout([tex(1,'depth')]);
-  const surfaceLayout=layout([tex(0),tex(1,'depth'),tex(2),sampler(3),uniform(4),tex(5)]);
+  const surfaceLayout=layout([tex(0),tex(1,'depth'),tex(2),sampler(3),uniform(4),tex(5),{binding:6,visibility:F,texture:{sampleType:'float',viewDimension:'2d-array'}},uniform(7),{binding:8,visibility:F,texture:{sampleType:'float',viewDimension:'2d-array'}},uniform(9)]);
   const postLayout=layout([tex(0),tex(1,'depth'),sampler(2),tex(3),uniform(4)]);
   const pipeline=(label,layouts,module,vs,fs,buffers,formats,depth,bias=0)=>device.createRenderPipeline({
     label,layout:device.createPipelineLayout({bindGroupLayouts:layouts}),
@@ -116,6 +118,8 @@ export async function openLake(canvas,progress=()=>{}) {
   const inputs=[{arrayStride:20,attributes:[attr(0,0),attr(1,12,'snorm8x4'),attr(2,16,'float16x2')]},
     {arrayStride:48,stepMode:'instance',attributes:[0,1,2,3].map(i=>attr(3+i,12*i))}];
   const ground=pipeline('Lake basin and forest',[common,matLayout],terrain,'place','ground',inputs,[HDR],'write');
+  const sampledGround=pipeline('Gather terrain ID',[common,matLayout],terrain,'place','sampleGround',inputs,[HDR,'r16uint'],'write');
+  const sampledSky=pipeline('Clear terrain ID',[common],terrain,'plane','sampleSky',[],[HDR,'r16uint'],'read');
   const shadow=pipeline('Transmitted sunlight',[sunLayout,matLayout],terrain,'place','shade',inputs,[],'write',2);
   const sky=pipeline('High cirrus',[common],terrain,'plane','sky',[],[HDR],'read');
   const evaporate=pipeline('Spring evaporation',[common,fogLayout],water,'plane','fog',[],[HDR]);
@@ -185,24 +189,26 @@ export async function openLake(canvas,progress=()=>{}) {
         };
       })
     }));
-    return {name:o.name,instances,parts,evergreen:/^ML_(Spire|Fir)/.test(o.name),bins:[[],[],[]]};
+    return {name:o.name,instances,parts,evergreen:/^ML_(Spire|Fir)/.test(o.name),shoreTree:/^(SM_HFS|ST_hfs_pine|ML_WillowSprays|ML_FernCrown|ML_RiparianHerb)/.test(o.name),nearPine:/^ML_(Spire|Fir)[0-2]$/.test(o.name),bins:[[],[],[]]};
   });
-  const rt=(w,h,format=HDR)=>device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
+  const details=parent.waterPlay?.terrain?.area(objects,'lake');
+  const rt=(w,h,format=HDR,extra=0)=>device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING|extra});
   const sunFar=shared.shadowMap,nearSide=shared.mobile?1024:2048,sunNear=rt(nearSide,nearSide,Z);
   const grass=materials.SpringMoss,bank=materials.Understory;
   const ubo=n=>device.createBuffer({size:n,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.UNIFORM});
   function viewState(sun=false){
-    const buffer=ubo(416);
-    const raw=new Float32Array(104);
+    const buffer=ubo(496);
+    const raw=new Float32Array(124);
     const bg=sun?bind(sunLayout,[{buffer},repeat]):bind(common,[{buffer},repeat,sunFar.createView(),sunNear.createView(),compare,
-      spectrum.createView(),bank.color.createView(),bank.normal.createView(),grass.color.createView(),grass.normal.createView(),cloud.createView(),smoothRepeat]);
+      spectrum.createView(),bank.color.createView(),bank.normal.createView(),grass.color.createView(),grass.normal.createView(),cloud.createView(),smoothRepeat,shared.motionMap.createView()]);
     const instances=device.createBuffer({size:48*maxCount,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
     return {bg,buffer,raw,instances,placements:new Float32Array(maxCount*12)};
   }
-  const sunlight=viewState(true),canopy=viewState(true),main=viewState(),reflection=viewState(),submerged=viewState();
+  const radiance=viewState(),sunlight=viewState(true),canopy=viewState(true),main=viewState(),reflection=viewState(),submerged=viewState();
   const params={sun:[.47,.74,-.51],power:3.15,exposure:1.03,fog:1,aerial:1,waves:1,water:[.94,1.04,1.14,1],shade:[1,1,1,1],
-    detail:1,mirrorScale:.88,taa:true};
-  const wake=ubo(16*18),wakeData=new Float32Array(4*18),temporal=ubo(96);
+    quality:2,reflectionGain:1.32,detail:1,mirrorScale:.88,taa:true};
+  const trail=createWake(),fluid=parent.waterPlay.fluid.lake;
+  const wakeData=new Float32Array(4*18+WAKE_FLOATS),wake=ubo(wakeData.byteLength),temporal=ubo(96);
   let lastCamera,previousTime=-1;
   const offsets=[[0,-.16667],[-.25,.16667],[.25,-.3889],[-.375,-.0556],[.125,.2778],[-.125,-.2778],[.375,.0556],[-.4375,.3889]];
   let solar,localSun,dirty=true,buffers={},cw=0,ch=0,wetBg,fogBg,postBg,stats={},frameId=0;
@@ -227,6 +233,9 @@ export async function openLake(canvas,progress=()=>{}) {
     a.set([cw,ch,pass,frameId],88);
     a.set([params.exposure,params.fog,params.aerial,params.waves],92);
     a.set(params.water,96);a.set(params.shade,100);
+    a.set(shared.movingVP,104);a[120]=+shared.shadowEnabled;a[121]=params.reflectionGain;
+    const [jx,jy]=params.taa?offsets[frameId%offsets.length]:[0,0];
+    a[122]=-jx/cw;a[123]=jy/ch;
     device.queue.writeBuffer(state.buffer,0,a);
   }
   function drawGeometry(pass,state,cam,mode) {
@@ -234,10 +243,11 @@ export async function openLake(canvas,progress=()=>{}) {
     const e=cam.eye,quality=params.detail;
     let k=0,tris=0,calls=0,vertices=0;
     const all=state.placements;
-    pass.setPipeline(sun?shadow:ground);pass.setBindGroup(0,state.bg);
+    const cut=state===main?details?.frame:state===reflection?details?.mirror:null;
+    pass.setPipeline(sun?shadow:cut?.capturing?sampledGround:ground);pass.setBindGroup(0,state.bg);
     pass.setVertexBuffer(1,state.instances);
     for(const model of objects){
-      if(sun&&model.name==='ML_Char')continue;
+      if(model.name==='ML_Char')continue;
       const bins=model.bins;
       for(const bin of bins)bin.length=0;
       for(const s of model.instances){
@@ -252,15 +262,28 @@ export async function openLake(canvas,progress=()=>{}) {
           if(!inside(planes,[c[0],apparent,c[2]],r*1.79))continue;
         }else if(!inside(planes,c,r+swell))continue;
         if(sun){
-          bins[mode===2&&r<.48?1:0].push(s);
+          bins[mode===2&&(r<.48||model.shoreTree||model.nearPine)?1:0].push(s);
           continue;
         }
         const dx=c[0]-e[0],dy=c[1]-e[1],dz=c[2]-e[2];
         const d=Math.sqrt(dx*dx+dy*dy+dz*dz);
         const size=quality*r/(d+.001)*(mirror?.84:1.);
         if(size<(mirror?.007:.0038))continue;
+        const selected=cut?.active.get(s);
+        if(selected){
+          pass.setBindGroup(1,model.parts[0].mat);
+          pass.setVertexBuffer(0,selected.v);
+          pass.setIndexBuffer(cut.dest,'uint32');
+          pass.drawIndexed(selected.count,1,selected.start,0,k);
+          if(cut.capturing)cut.ids[k]=s;
+          all.set(s.m,12*k++);
+          tris+=selected.count/3;vertices+=selected.v.size/20;calls++;
+          continue;
+        }
         let lod=0;
-        if(model.evergreen)lod=model.name.endsWith('Crown')?(d>118||(mirror&&d>78)?1:0):(size<.069?2:size<.144?1:0);
+        if(model.nearPine)lod=size<.096?2:size<.451?1:0;
+        else if(model.evergreen)lod=model.name.endsWith('Crown')?(d>118||(mirror&&d>78)?1:0):(size<.069?2:size<.144?1:0);
+        else if(model.shoreTree)lod=size<.054?2:size<.167?1:0;
         else if(size<.068)lod=1;
         bins[lod].push(s);
       }
@@ -268,7 +291,7 @@ export async function openLake(canvas,progress=()=>{}) {
         const group=bins[lod];
         if(!group.length)continue;
         const base=k;
-        for(const s of group)all.set(s.m,12*k++);
+        for(const s of group){if(cut?.capturing)cut.ids[k]=s;all.set(s.m,12*k++);}
         for(const part of model.parts){
           const mesh=part.levels[Math.min(lod,part.levels.length-1)];
           pass.setBindGroup(1,part.mat);
@@ -288,10 +311,10 @@ export async function openLake(canvas,progress=()=>{}) {
     cw=canvas.width=w;ch=canvas.height=h;
     for(const t of Object.values(buffers))t.destroy();
     const mw=Math.round(w*params.mirrorScale),mh=Math.round(h*params.mirrorScale);
-    buffers={vapor:rt(Math.ceil(w/2),Math.ceil(h/2)),scene:rt(w,h),depth:rt(w,h,Z),mirror:rt(mw,mh),dMirror:rt(mw,mh,Z),result:rt(w,h),odd:rt(w,h),even:rt(w,h)};
+    buffers={vapor:rt(Math.ceil(w/2),Math.ceil(h/2)),scene:rt(w,h),depth:rt(w,h,Z),mirror:rt(mw,mh),dMirror:rt(mw,mh,Z),result:rt(w,h,HDR,GPUTextureUsage.COPY_SRC),odd:rt(w,h),even:rt(w,h)};
     lastCamera=null;
     fogBg=bind(fogLayout,[null,buffers.depth.createView()]);
-    wetBg=bind(surfaceLayout,[buffers.scene.createView(),buffers.depth.createView(),buffers.mirror.createView(),linear,{buffer:wake},buffers.vapor.createView()]);
+    wetBg=bind(surfaceLayout,[buffers.scene.createView(),buffers.depth.createView(),buffers.mirror.createView(),linear,{buffer:wake},buffers.vapor.createView(),fluid.surface.createView(),{buffer:fluid.extent},fluid.material.atlas.createView(),{buffer:fluid.material.profiles}]);
     postBg=[buffers.odd,buffers.even].map(t=>bind(postLayout,[buffers.result.createView(),buffers.depth.createView(),linear,t.createView(),{buffer:temporal}]));
   }
   function draw(eye,yaw,pitch,time,vfov=lake.camera.vfov,effects={}){
@@ -315,11 +338,19 @@ export async function openLake(canvas,progress=()=>{}) {
       }
       dirty=false;
     }
+    details?.prepare(enc,real,reflect,ch,vfov,params,planeSet(real.vp),planeSet(reflect.vp),yaw,pitch,cw);
+    const life=parent.waterPlay?.gpu,outing=parent.waterPlay?.worlds.lake;
+    life?.prepare(enc,outing,real,reflect,params.sun,time,ch,vfov,solar.vp,params.quality);
     let reaction=null;
     for(const hit of effects.ripples||[])if(!reaction||hit[2]<reaction[2])reaction=hit;
     params.shade[1]=reaction?.[0]||0;
     params.shade[2]=reaction?.[1]||0;
     params.shade[3]=reaction?reaction[2]:36;
+    if(life&&outing)life.probe.update(enc,outing,params.sun,eye,(pass,cam)=>{
+      frame(radiance,cam,cam,time,0);
+      pass.setPipeline(sky);pass.setBindGroup(0,radiance.bg);pass.draw(3);
+      drawGeometry(pass,radiance,cam,0);
+    });
     frame(main,real,reflect,time,0);frame(reflection,reflect,real,time,1);
     if(eye[1]<0)frame(submerged,real,reflect,time,4);
     wakeData.fill(0);
@@ -327,21 +358,32 @@ export async function openLake(canvas,progress=()=>{}) {
     for(let i=0;i<Math.min(hits.length,16);i++)wakeData.set(hits[i],i*4);
     wakeData.set(effects.pebble||[0,0,0,0],64);
     wakeData.set([Math.min(hits.length,16),effects.motion||0,0,0],68);
+    wakeData.set(trail.update(time,outing?.impacts||[],outing?.wake),72);
+    fluid.step(enc,outing,time,eye,hits);
     device.queue.writeBuffer(wake,0,wakeData);
     const {scene,depth,mirror:mir,dMirror,result}=buffers;
     function renderView(state,cam,color,depth,mode){
-      const pass=enc.beginRenderPass({colorAttachments:[target(color)],depthStencilAttachment:ztarget(depth)});
-      pass.setPipeline(sky);pass.setBindGroup(0,state.bg);pass.draw(3);
+      const cut=state===main?details?.frame:details?.mirror;
+      const census=cut?.measure(color,cam);
+      let pass=enc.beginRenderPass({colorAttachments:census?[target(color),target(census)]:[target(color)],depthStencilAttachment:ztarget(depth)});
+      pass.setPipeline(census?sampledSky:sky);pass.setBindGroup(0,state.bg);pass.draw(3);
       drawGeometry(pass,state,cam,mode);
+      if(census){
+        pass.end();cut.gather(enc);
+        pass=enc.beginRenderPass({colorAttachments:[target(color,'load')],depthStencilAttachment:{...ztarget(depth),depthLoadOp:'load'}});
+      }
       if(!mode&&eye[1]<0)drawGeometry(pass,submerged,cam,4);
+      life?.draw(pass,mode);
       pass.end();
     }
     renderView(reflection,reflect,mir,dMirror,1);
     renderView(main,real,scene,depth,0);
+    parent.waterPlay?.trace.lake?.draw(enc,buffers,real,reflect,solar.vp,params,frameId,parent.waterPlay.rt);
     const mist=enc.beginRenderPass({colorAttachments:[target(buffers.vapor)]});
     mist.setPipeline(evaporate);mist.setBindGroup(0,main.bg);mist.setBindGroup(1,fogBg);mist.draw(3);mist.end();
     const wet=enc.beginRenderPass({colorAttachments:[target(result)]});
     wet.setPipeline(compose);wet.setBindGroup(0,main.bg);wet.setBindGroup(1,wetBg);wet.draw(3);wet.end();
+    parent.waterPlay?.spray?.draw(enc,buffers,outing?.spray,real,reflect,params.sun,solar.vp,time,vfov,params.quality);
     const history=new Float32Array(24);
     history.set((lastCamera||real).vp);
     history.set((lastCamera||real).eye,16);
@@ -352,7 +394,7 @@ export async function openLake(canvas,progress=()=>{}) {
     previousTime=time;lastCamera={vp:real.vp,eye:Array.from(real.eye),pitch,yaw,fov:vfov};
     const final=enc.beginRenderPass({colorAttachments:[target(ctx.getCurrentTexture()),target(frameId%2?buffers.odd:buffers.even)]});
     final.setPipeline(finish);final.setBindGroup(0,main.bg);final.setBindGroup(1,postBg[frameId%2]);
-    final.draw(3);final.end();device.queue.submit([enc.finish()]);
+    final.draw(3);final.end();device.queue.submit([enc.finish()]);details?.resolve();
     return stats;
   }
   const err=await device.popErrorScope();
@@ -360,5 +402,5 @@ export async function openLake(canvas,progress=()=>{}) {
   progress(.94);
   const grid={axis:arrays(lake.grid.axis).slice(),y:arrays(lake.grid.y).slice(),capsules:arrays(lake.capsules).slice()};
   return {draw,resize,device,adapter,params,configureSun,errors,grid,anchor:lake.camera,
-    get stats(){return stats},destroy(){ctx.unconfigure()}};
+    get stats(){return stats},destroy(){details?.dispose();ctx.unconfigure()}};
 }

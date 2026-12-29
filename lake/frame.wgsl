@@ -2,7 +2,7 @@
 struct Frame {
   vp:mat4x4f, invVP:mat4x4f, mirrorVP:mat4x4f,
   sunVP:mat4x4f, nearVP:mat4x4f,
-  eye:vec4f, sun:vec4f, screen:vec4f, tune:vec4f, water:vec4f, shade:vec4f
+  eye:vec4f, sun:vec4f, screen:vec4f, tune:vec4f, water:vec4f, shade:vec4f, movingVP:mat4x4f, lighting:vec4f
 }
 @group(0) @binding(0) var<uniform> f:Frame;
 @group(0) @binding(1) var tiled:sampler;
@@ -16,6 +16,21 @@ struct Frame {
 @group(0) @binding(9) var mossN:texture_2d<f32>;
 @group(0) @binding(10) var clouds3:texture_3d<f32>;
 @group(0) @binding(11) var cloudSampler:sampler;
+@group(0) @binding(12) var movingZ:texture_depth_2d;
+fn dynamicLight(p:vec3f)->f32{
+  if(f.lighting.x<.5||p.y>2.7){return 1.;}
+  let q=(f.movingVP*vec4f(p,1.)).xyz*vec3f(.5,-.5,1.)+vec3f(.5,.5,0.);
+  let border=max(abs(q.x-.5),abs(q.y-.5));
+  if(border>.498){return 1.;}
+  let r=vec2f(.73)/vec2f(textureDimensions(movingZ));
+  let soft=r*(1.+1.52*clamp(-p.y,0.,3.));
+  let d=q.z-.00059;
+  let v=.25*(textureSampleCompareLevel(movingZ,compare,q.xy-soft,d)+
+    textureSampleCompareLevel(movingZ,compare,q.xy+soft,d)+
+    textureSampleCompareLevel(movingZ,compare,q.xy+vec2f(-soft.x,soft.y),d)+
+    textureSampleCompareLevel(movingZ,compare,q.xy+vec2f(soft.x,-soft.y),d));
+  return mix(.061+.939*v,1.,smoothstep(.39,.498,border));
+}
 fn volume(p:vec3f)->vec4f{return textureSampleLevel(clouds3,cloudSampler,p,0.);}
 const PI=3.14159265359;
 const invIndex=.75018755;

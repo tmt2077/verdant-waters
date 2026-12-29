@@ -24,6 +24,10 @@
 <symbol id="i-up" viewBox="0 0 24 24"><path d="m5 15 7-7 7 7"/></symbol>
 <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
 <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="i-boating" viewBox="0 0 24 24"><path d="M2 11q3 6 10 6t10-6l-9 2H7l-5-2Zm3 9q2-2 4 0t4 0 4 0 4 0M8 5l7 10m-5-8L7 3 5 4l3 4Z"/></symbol>
+<symbol id="i-angler" viewBox="0 0 24 24"><circle cx="11.5" cy="4.5" r="2"/><path d="M11.5 6.5V16a5 5 0 0 0 10 0v-5l-3.7 3.7M2 7l5 1-5 6m.5-2L7 9"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.1 12Q12-4 21.9 12 12 28 2.1 12Z"/><circle cx="12" cy="12" r="3.1"/></symbol>
+<symbol id="i-carp" viewBox="0 0 24 24"><path d="M2 12q6-8 13-3l7 7V8l-6 6q-7 6-14-2ZM9 6.8l4-2 .4 3.7M10 9q-3 3 0 6M6.3 11.5l.2-.1"/></symbol>
 </defs></svg>
 <main id="stage">
   <canvas id="stream" tabindex="0" aria-label="青涧，按住拖动环顾，W A S D 移动，空格升高，Shift 下潜"></canvas>
@@ -38,6 +42,7 @@
       <p id="status">正在唤醒溪谷</p>
     </div>
   </section>
+  <div id="waterInput" tabindex="0" hidden aria-label="按住拖动环顾或调整落点"></div>
   <div id="overlay">
     <nav class="switch glass" aria-label="选择场景">
       <button id="toFalls" title="青涧 (1)" aria-pressed="true"><svg><use href="#i-falls"/></svg>青涧</button>
@@ -50,6 +55,22 @@
       <button id="full" title="全屏 (F)" aria-label="全屏"><svg><use href="#i-full"/></svg></button>
     </div>
     <button class="glass" id="tour" aria-pressed="false" title="自动漫游 (P)"><svg><use href="#i-play"/></svg><span>沿溪漫游</span></button>
+    <div id="activities" class="glass" aria-label="水上活动">
+      <button id="board" aria-pressed="false" title="乘船 (B)"><svg><use href="#i-boating"/></svg><span>乘船</span></button>
+      <button id="angling" aria-pressed="false" title="钓鱼 (J)"><svg><use href="#i-angler"/></svg><span>钓鱼</span></button>
+      <button id="bow" hidden title="切换船上视角 (V)"><svg><use href="#i-eye"/></svg><span>船头</span></button>
+    </div>
+    <div id="captain" class="glass" hidden></div>
+    <div id="fishing" class="glass" hidden>
+      <div id="fishingText" role="status" aria-live="polite">
+        <strong id="cue"></strong><span id="instruction"></span>
+        <div id="fightMeters" hidden>
+          <div><label>线张力</label><i><b id="tension"></b></i></div>
+          <div><label>收线</label><i><b id="reeled"></b></i></div>
+        </div>
+      </div>
+      <button id="retrieve"><svg><use href="#i-carp"/></svg><span>抛竿</span></button>
+    </div>
     <div class="tip glass" aria-hidden="true">
       <span class="desktop"><kbd>W A S D</kbd> 移动 <i></i> 拖动环顾 <i></i> <kbd>Shift</kbd> 下潜 <i></i> <kbd>H</kbd> 隐藏</span>
       <span class="mobile">左手移动　右手环顾</span>
@@ -68,12 +89,16 @@
       <dt>移动</dt><dd id="moveTip">W A S D 或方向键</dd>
       <dt id="liftTitle">上升 / 下潜</dt><dd id="liftTip">空格 / Shift</dd>
       <dt id="extra">拉近 / 拉远</dt><dd id="how">鼠标滚轮</dd>
+      <dt>乘船 / 钓鱼</dt><dd id="gamesTip">B / J · V 切换船上视角</dd>
       <dt>自动漫游 / 复位</dt><dd id="tourTip">P / R</dd>
       <dt>切换场景</dt><dd id="switchTip">1 / 2</dd>
       <dt>环境声 / 全屏</dt><dd id="audioTip">M / F</dd>
       <dt>隐藏或显示界面</dt><dd id="hideTip">H</dd>
     </dl>
+    <p class="playHelp" id="castTip">乘船时 W / S 前进后退，A / D 掌舵。钓鱼时拖动瞄准，按空格抛竿、咬钩后再按提竿，按住收线，张力过高时松开。</p>
     <div id="quality"><span>画质</span><div><button data-q="1">流畅</button><button data-q="2" aria-pressed="true">精细</button><button data-q="3">极致</button></div></div>
+    <label class="tune-light" for="trace">混合光追 <small>间接光 · 湿面反射 · 接触阴影</small><input type="checkbox" id="trace" checked></label>
+    <label class="tune-light" for="reflectivity">水面反射<input type="range" min="100" max="185" step="1" id="reflectivity" value="132"><output id="gain">132%</output></label>
     <div class="view-actions"><button class="clean" id="cascade" title="瀑布近景 (G)">瀑布近景<span class="desktop">　G</span></button><button class="clean" id="clean">隐藏界面</button></div>
   </dialog>
   <noscript>请在开启 JavaScript 和 WebGPU 的浏览器中打开。</noscript>

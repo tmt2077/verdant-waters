@@ -25,7 +25,7 @@ async function ship(){
   const body=html.slice(html.indexOf('<svg xmlns='),html.indexOf('<script type="module"'));
   const payload=gzipSync(JSON.stringify([content('src/style.css'),body,compiled]),{level:9}).toString('base64');
   const unpack='(async()=>{const bytes=Uint8Array.from(atob("'+payload+'"),c=>c.charCodeAt(0));const bundle=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text();const [css,markup,code]=JSON.parse(bundle);const style=document.createElement("style");style.textContent=css;document.head.append(style);document.body.innerHTML=markup;const s=document.createElement("script");s.textContent=code;document.body.append(s)})().catch(()=>{document.body.textContent="请使用支持 WebGPU 的新版 Chrome 或 Edge。"})';
-  const page=head+'<!--\n'+content('src/gl-matrix-LICENSE.txt')+'\n--><style>body{background:#102419;color:#fffef7}</style></head><body data-scene="falls" class="waiting"><noscript>请启用 JavaScript</noscript><script>'+unpack+'</script></body></html>';
+  const page=head+'<!--\n'+content('src/gl-matrix-LICENSE.txt')+'\n'+content('src/meshopt-LICENSE.txt')+'\n--><style>body{background:#102419;color:#fffef7}</style></head><body data-scene="falls" class="waiting"><noscript>请启用 JavaScript</noscript><script>'+unpack+'</script></body></html>';
   const n=Buffer.byteLength(page);
   if(n>1024*1024)throw Error('Page is over its resource budget. '+n);
   fs.mkdirSync(base,{recursive:true});

@@ -1,6 +1,7 @@
 import {openField,graphics} from './field.js';
 import {asset,keyReady,sizes,trimCache} from './bank.js';
 import {navigation,clamp} from './flow.js';
+import {expedition} from './expedition.js';
 import {riverAudio} from './river-audio.js';
 import lakeMarkup from './lake-document.js';
 
@@ -15,8 +16,24 @@ let pinch=null,lastTouch=-Infinity,shiftTimer;
 window.waterQuality=()=>quality;
 const coarse=matchMedia('(pointer:coarse)').matches;
 const lightDevice=coarse||navigator.deviceMemory<=4;
-const sceneFiles={falls:['geometry','shading','skylight','navigation'],lake:['geometry','shading','lakeWorld','lakeMaterials']};
+const sceneFiles={falls:['geometry','shading','skylight','navigation','fallsRays','fallsBed','plunge','headwater','originFX','shaftAir','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine'],lake:['geometry','shading','lakeWorld','lakeMaterials','lakeRays','lakeBed','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine']};
 const loads={falls:0,lake:0},amount={};
+const playWater=window.waterPlay=expedition({
+  scene:()=>page,ready:()=>ready,reveal,read,coarse,
+  stop:()=>{
+    stop();
+    if(page==='falls')walk.user();
+    else lake?.endTour();
+    refresh();
+  },
+  focus,moveTo:cam=>page==='falls'?walk.moveTo(cam):lake?.moveTo(cam),
+  camera:()=>{
+    if(page==='falls')return walk.camera;
+    const {x,y,z,yaw,pitch,vfov}=lake.camera;return [x,y,z,yaw,pitch,vfov];
+  },
+  hud:active=>lake?.hideUI(true,!active&&!clean),
+  applyGain:v=>{if(field)field.params.reflectionGain=v;lake?.gain(v)}
+});
 const setIcon=(id,sym)=>$(id).querySelector('use').setAttribute('href','#i-'+sym);
 const label=(id,title,shortcut)=>{$(id).title=title+' ('+shortcut+')';$(id).setAttribute('aria-label',title)};
 const loaded=()=>{body.classList.remove('waiting');ready=true;body.dataset.ready='1';showError=false;$('warn').hidden=true};
@@ -27,7 +44,37 @@ function progress(scene,p){
   $('fill').style.transform='scaleX('+Math.max(.02,q)+')';
   $('status').textContent=(q>.98?'绘制首帧':q>.73?'准备光影':scene==='falls'?'载入峡谷':'载入湖面')+'　'+Math.floor(q*100)+'%';
 }
+let loadingImage='';
+const opening=new Map();
+function showPreview(scene,version){
+  $('mist').style.backgroundImage='';
+  if(loadingImage){URL.revokeObjectURL(loadingImage);loadingImage='';}
+  asset(scene==='lake'?'mistCover':'cover').then(buffer=>{
+    if(ready||page!==scene||version!==revision)return;
+    const url=URL.createObjectURL(new Blob([buffer],{type:'image/jpeg'}));
+    loadingImage=url;
+    const glaze=scene==='lake'?'#10294442,#03222f87':'#091f1b54,#0c231680';
+    $('mist').style.backgroundImage='linear-gradient(90deg,'+glaze+'),url("'+url+'")';
+  }).catch(()=>{});
+}
+// Transfer the scene while the GPU is compiling the fluid kernels. Only
+// unconsumed requests for the current scene live in this map.
+function openAhead(scene){
+  const ids=scene==='lake'?['geometry','shading','lakeWorld','lakeMaterials']:
+                           ['geometry','shading','skylight','navigation'];
+  for(const k of ids){
+    const request=fetchRange(k,scene);
+    opening.set(scene+'/'+k,request);
+    request.catch(()=>{}); // The first renderer read reports the original error.
+  }
+}
 function read(id,scene='falls'){
+  const handle=scene+'/'+id;
+  const ahead=opening.get(handle);
+  if(ahead){opening.delete(handle);return ahead;}
+  return fetchRange(id,scene);
+}
+function fetchRange(id,scene){
   const names=sceneFiles[scene];
   return asset(id,n=>{
     amount[id]=n;
@@ -49,7 +96,7 @@ function reveal(){
 function hide(value){
   clean=!!value;body.classList.toggle('clean',clean);
   $('unhide').hidden=true;clearTimeout(fadeTimer);
-  lake?.hideUI(true,!clean);
+  lake?.hideUI(true,!clean&&!playWater.active);
   if(!clean)reveal();
 }
 function allowTouch(e){
@@ -71,13 +118,14 @@ function resize(){
   const w=Math.max(4,view.clientWidth),h=Math.max(4,view.clientHeight);
   const px=[0,990000,lightDevice?1660000:3150000,lightDevice?2710000:7400000][quality];
   const ratio=Math.min(devicePixelRatio*[0,.84,1.16,1.62][quality],Math.sqrt(px/(w*h)),5000/Math.max(w,h));
+  field.params.quality=quality;
   field.params.detail=[0,.65,1,1.46][quality];
   field.params.mirrorScale=[0,.56,.83,1][quality];
   field.resize(Math.round(w*ratio),Math.round(h*ratio));
 }
 function render(cam){
   const ratio=view.width/view.height;
-  const vfov=cam[5]+clamp((1.5-ratio)*12.,0.,16.);
+  const vfov=cam[5]+(playWater.active?0:clamp((1.5-ratio)*12.,0.,16.));
   field.draw(cam.slice(0,3),cam[3],cam[4],time,vfov);
 }
 function silence(){audio.update(false,walk.camera);lake?.pause(true)}
@@ -93,7 +141,8 @@ function loop(now){
   const dt=stamp?Math.min(.072,(now-stamp)/1000):0;
   stamp=now;
   if(!guide.open)time+=dt;
-  const cam=walk.step(guide.open?0:dt);
+  const step=guide.open?0:dt;
+  const cam=playWater.step('falls',step,walk.step(step),view.width/view.height);
   if(now-audioAt>126){audio.update(!muted&&!guide.open,cam);audioAt=now}
   try{
     render(cam);
@@ -103,24 +152,18 @@ function loop(now){
   }catch(e){error(e)}
 }
 function stop(){
-  clearTimeout(shiftTimer);drag=null;pinch=null;walk.stop();
+  clearTimeout(shiftTimer);drag=null;pinch=null;walk.stop();playWater.stop();
   $('pad').firstElementChild.style.transform='';
   if(document.pointerLockElement===view)document.exitPointerLock();
 }
 async function startField(){
   if(field)return;
   if(!fallJob)fallJob=(async()=>{
-    asset('cover').then(data=>{
-      if(!ready&&page==='falls'){
-        const url=URL.createObjectURL(new Blob([data],{type:'image/jpeg'}));
-        $('mist').style.backgroundImage='linear-gradient(90deg,#091f1b54,#0c231680),url("'+url+'")';
-      }
-    }).catch(()=>{});
     const [world,map]=await Promise.all([
       openField(view,read,p=>progress('falls',p<.39?p*.3:.73+(p-.39)*.43)),
       read('navigation').then(data=>new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
     ]);
-    walk.mask=new Uint8Array(map);field=world;
+    const nav=new Uint8Array(map);walk.mask=nav;playWater.mountFalls(nav);field=world;
     world.device.lost.then(reason=>{if(reason.reason!=='destroyed'&&page==='falls')error(Error('显卡连接已中断，请重新载入。'))});
   })();
   await fallJob;
@@ -151,6 +194,7 @@ async function startLake(){
   await lakeJob;
 }
 function focus(){
+  if(playWater.active){$('waterInput').focus({preventScroll:true});return}
   if(page==='lake'){frame.contentWindow.focus();frame.contentDocument?.getElementById('view')?.focus({preventScroll:true})}else view.focus({preventScroll:true});
 }
 async function switchTo(dest){
@@ -158,8 +202,9 @@ async function switchTo(dest){
   if(!keyReady())return error(Error('请使用带有访问码的完整审阅链接打开本页。'));
   first=false;const version=++revision;
   if(guide.open)guide.close();
-  ready=false;stop();silence();
+  playWater.end();ready=false;stop();silence();
   // Discard only the hidden camera's working targets. Keep its view and controls.
+  playWater.trace[page]?.free();
   if(dest==='lake'&&field)field.resize(4,4);
   if(dest==='falls')lake?.releaseFrame();
   page=dest;body.dataset.ready='0';
@@ -174,13 +219,19 @@ async function switchTo(dest){
     body.classList.add('waiting');
     $('place').textContent=other?'雾栖湖':'青涧';
     $('roman').textContent=other?'MIST LAKE':'VERDANT FALLS';
-    if(other)$('mist').style.backgroundImage='';
+    showPreview(page,version);
     progress(page,.02);
   }
   view.hidden=other;frame.hidden=!other;
   refresh();
   try{
+    opening.clear();
+    const lighting=playWater.load(page);
+    if(isNew)openAhead(page);
+    await lighting;
+    if(revision!==version)return;
     if(other)await startLake();else await startField();
+    playWater.lighting();
     if(revision!==version)return;
     if(other){
       lake.hideUI(true,!clean);lake.mute(muted);lake.setQuality(quality);lake.pause(document.hidden);
@@ -192,24 +243,25 @@ async function switchTo(dest){
       if(field.errors.length)throw Error('WebGPU 绘制失败，请关闭占用显存的其他标签页后重试。');
     }
     if(revision!==version)return;
+    opening.clear();
     progress(page,1);loaded();focus();refresh();reveal();begin();void trimCache();
-  }catch(e){if(revision===version)error(e)}
+  }catch(e){if(revision===version){opening.clear();error(e)}}
 }
 function reset(){
-  stop();if(page==='falls')walk.reset();else lake?.reset();
+  playWater.end(true);stop();if(page==='falls')walk.reset();else lake?.reset();
   refresh();focus();reveal();
 }
 function visit(){
   if(page!=='falls'||!ready)return;
   if(guide.open)guide.close();
-  stop();walk.visit();refresh();focus();reveal();
+  playWater.end();stop();walk.visit();refresh();focus();reveal();
 }
 function play(){
-  stop();if(page==='falls')walk.play(!walk.touring);else lake?.tour(!lake.touring);
+  playWater.end();stop();if(page==='falls')walk.play(!walk.touring);else lake?.tour(!lake.touring);
   refresh();focus();reveal();
 }
 function sound(){
-  muted=!muted;
+  muted=!muted;playWater.arm(!muted);
   if(!muted&&page==='falls')audio.enable();
   audio.update(!muted&&page==='falls',walk.camera);
   if(page==='lake')lake?.mute(muted);
@@ -230,6 +282,8 @@ function help(){
   $('how').textContent=page==='lake'?'长按水面或 Enter':'鼠标滚轮';
   $('liftTitle').textContent='上升 / 下潜';
   if(coarse){
+    $('gamesTip').textContent='点乘船或钓鱼';
+    $('castTip').textContent='左手摇杆划船、掌舵。钓鱼时拖动瞄准，点抛竿。浮漂下沉后点提竿，按住收线，张力过高时松开。';
     $('look').textContent='单指拖动';
     $('moveTip').textContent='左下摇杆';
     $('liftTip').textContent='右下箭头';
@@ -255,13 +309,16 @@ for(const el of document.querySelectorAll('[data-q]'))el.onclick=()=>{quality=+e
 const moves=new Set(['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','ShiftLeft','ShiftRight','Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ControlLeft','ControlRight']);
 function shortcut(e){
   if(e.altKey||e.metaKey||e.ctrlKey&&!moves.has(e.code))return;
-  if(e.target?.tagName==='BUTTON'&&['Space','Enter'].includes(e.code))return;
+  if(e.target?.tagName==='BUTTON'&&['Space','Enter'].includes(e.code)&&!playWater.current?.fishing)return;
   if(guide.open){
     if(e.code==='Slash'||e.code==='Escape'){guide.close();e.preventDefault()}
     if(e.code==='KeyG'&&page==='falls'){visit();e.preventDefault()}return;
   }
   const code=e.code;
   if(!ready&&!['Digit1','Digit2','KeyF'].includes(code)&&!(code==='KeyR'&&(page==='lake'?lake:field)))return;
+  if(ready&&!(clean&&code==='Escape')&&playWater.hotkey(code,true,e.repeat)){
+    e.preventDefault();e.stopImmediatePropagation();return;
+  }
   const fn={Digit1:()=>switchTo('falls'),Digit2:()=>switchTo('lake'),KeyF:fullscreen,KeyM:sound,KeyR:reset,KeyP:play,KeyG:page==='falls'?visit:null,KeyH:()=>hide(!clean),Slash:help}[code];
   if(fn){
     e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)fn();return;
@@ -293,6 +350,7 @@ function shortcut(e){
   if(moves.has(code)){walk.key(code);e.preventDefault()}
 }
 function keyup(e){
+  if(playWater.hotkey(e.code,false)){e.preventDefault();e.stopImmediatePropagation();return}
   if(e.code==='ShiftLeft'||e.code==='ShiftRight')clearTimeout(shiftTimer);
   walk.key(e.code,false);
   if(page==='lake'&&e.view===window)lake?.key(e.code,false);
@@ -358,16 +416,21 @@ pad.onpointerdown=e=>{walk.user();pad.setPointerCapture(e.pointerId);pad.onpoint
 pad.onpointermove=e=>{
   if(!pad.hasPointerCapture(e.pointerId))return;
   const r=pad.getBoundingClientRect(),x=e.clientX-r.left-r.width*.5,y=e.clientY-r.top-r.height*.5,n=Math.max(r.width*.32,Math.hypot(x,y));
-  walk.stick[0]=x/n;walk.stick[1]=y/n;pad.firstElementChild.style.transform='translate('+x/n*32+'px,'+y/n*32+'px)';
+  const stick=playWater.active?playWater.current.stick:walk.stick;
+  stick[0]=x/n;stick[1]=y/n;pad.firstElementChild.style.transform='translate('+x/n*32+'px,'+y/n*32+'px)';
 };
-pad.onlostpointercapture=()=>{walk.stick.fill(0);pad.firstElementChild.style.transform=''};
+pad.onlostpointercapture=()=>{walk.stick.fill(0);playWater.current?.stick.fill(0);pad.firstElementChild.style.transform=''};
 for(const [button,code] of [['rise','Space'],['sink','ShiftLeft']]){
   $(button).onpointerdown=e=>{$(button).setPointerCapture(e.pointerId);walk.key(code)};
   $(button).onlostpointercapture=()=>walk.key(code,false);
 }
 if(['localhost','127.0.0.1'].includes(location.hostname)){
-  window.inspectWaters=()=>({ready,page,cam:[...walk.camera],errors:field?.errors.slice(0,3),scene:field?.stats,device:field?.adapter.info.architecture,touring:walk.touring,clean});
+  window.inspectWaters=()=>({ready,page,cam:[...walk.camera],errors:field?.errors.slice(0,3),scene:field?.stats,device:field?.adapter.info.architecture,touring:walk.touring,clean,outing:playWater.current?.status,bones:playWater.gpu?.bones,gain:playWater.gain});
 }
 const startView=new URLSearchParams(location.search).get('view');
 if(startView==='cascade')walk.visit();
-switchTo(startView==='lake'?'lake':'falls');
+switchTo(startView==='lake'?'lake':'falls').then(()=>{
+  const play=new URLSearchParams(location.search).get('play');
+  if(play==='boat'||play==='angling')playWater.toggle('boat');
+  if(play==='fish'||play==='angling')playWater.toggle('fish');
+});

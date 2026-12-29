@@ -1,76 +1,638 @@
 {
+  "detail_rcygo_0": [
+    [
+      "3e9aaa0d079406ea1508c12e.bin",
+      234468
+    ]
+  ],
+  "detail_rcygo_1": [
+    [
+      "371de28dc76198c3c7149d73.bin",
+      627237
+    ]
+  ],
+  "detail_rcygo_2": [
+    [
+      "bfc8950d011489d6112d7ff8.bin",
+      698805
+    ]
+  ],
+  "detail_qkofQ_0": [
+    [
+      "c057688df390d73fcf4e268b.bin",
+      420089
+    ]
+  ],
+  "detail_qkofQ_1": [
+    [
+      "289b61b570c62328274b99fb.bin",
+      1117133
+    ]
+  ],
+  "detail_qkofQ_2": [
+    [
+      "6cf00179a597e4a38ee91688.bin",
+      1265038
+    ]
+  ],
+  "detail_ubhvccfda_0": [
+    [
+      "62459c69a4da97b6b787a991.bin",
+      456020
+    ]
+  ],
+  "detail_ubhvccfda_1": [
+    [
+      "2e5826dccdef7dea31756dc0.bin",
+      1143748
+    ]
+  ],
+  "detail_ubhvccfda_2": [
+    [
+      "3aba2e459490405abdc923dd.bin",
+      1252370
+    ]
+  ],
+  "detail_tghddfmda_0": [
+    [
+      "bcd3ef1f2edf7f8346e75778.bin",
+      840137
+    ]
+  ],
+  "detail_tghddfmda_1": [
+    [
+      "17a909ce11afe420277e2d3e.bin",
+      2252587
+    ]
+  ],
+  "detail_tghddfmda_2": [
+    [
+      "558c8ecd02feeca67cd192b6.bin",
+      2536983
+    ]
+  ],
+  "detail_ti4sfikda_0": [
+    [
+      "c3c74f97e65d1670aadcab22.bin",
+      826516
+    ]
+  ],
+  "detail_ti4sfikda_1": [
+    [
+      "c8e14c1fe3367ee500c4f031.bin",
+      2222431
+    ]
+  ],
+  "detail_ti4sfikda_2": [
+    [
+      "fbef525e65a3c8c74fc88798.bin",
+      2483596
+    ]
+  ],
+  "detail_rdCuF_0": [
+    [
+      "d202f688aa799f5237f30716.bin",
+      633990
+    ]
+  ],
+  "detail_rdCuF_1": [
+    [
+      "025d9812677a22df5e645ceb.bin",
+      1705396
+    ]
+  ],
+  "detail_rdCuF_2": [
+    [
+      "9dbf2d6c3be0226084a712c6.bin",
+      1915127
+    ]
+  ],
+  "detail_tjcpaicda_0": [
+    [
+      "ab578f065f234e18925bc46b.bin",
+      731845
+    ]
+  ],
+  "detail_tjcpaicda_1": [
+    [
+      "010a6064b491544214f40545.bin",
+      1963488
+    ]
+  ],
+  "detail_tjcpaicda_2": [
+    [
+      "2413f94bf3715b36315e66e0.bin",
+      2188001
+    ]
+  ],
+  "detail_tkknaeyfa_0": [
+    [
+      "86ad0e5c6506ef0182116206.bin",
+      890023
+    ]
+  ],
+  "detail_tkknaeyfa_1": [
+    [
+      "8a8d4c54bd57c9f49b4326ac.bin",
+      2364366
+    ]
+  ],
+  "detail_tkknaeyfa_2": [
+    [
+      "01dd84d592fde635ea80d686.bin",
+      2651242
+    ]
+  ],
+  "detail_tk4tcfhfa_0": [
+    [
+      "365624d1b1c36abf490572dd.bin",
+      1536356
+    ]
+  ],
+  "detail_tk4tcfhfa_1": [
+    [
+      "9bfb9e1ba0824c7d554e5a06.bin",
+      4194332
+    ],
+    [
+      "33ef5b6e2d9bad772550db21.bin",
+      15899
+    ]
+  ],
+  "detail_tk4tcfhfa_2": [
+    [
+      "06b928b55d78b20f6bd88a19.bin",
+      4194332
+    ],
+    [
+      "ba31802c2d3fab02937d7a6d.bin",
+      635059
+    ]
+  ],
+  "detail_ti1lejbfa_0": [
+    [
+      "9e3c3cef8f02640370d40a8d.bin",
+      841145
+    ]
+  ],
+  "detail_ti1lejbfa_1": [
+    [
+      "66ca590b353ba0bd0ae3f86f.bin",
+      2261948
+    ]
+  ],
+  "detail_ti1lejbfa_2": [
+    [
+      "b7d1719745c8655e99f53448.bin",
+      2545676
+    ]
+  ],
+  "detail_ubqxeb1da_0": [
+    [
+      "7879894fbceb47d7aad24d93.bin",
+      760732
+    ]
+  ],
+  "detail_ubqxeb1da_1": [
+    [
+      "3c3c26f0668ed3be564770c2.bin",
+      2043435
+    ]
+  ],
+  "detail_ubqxeb1da_2": [
+    [
+      "352ae9186c16f1cf48916360.bin",
+      2313032
+    ]
+  ],
+  "detail_ubxbejwda_0": [
+    [
+      "bdbf114799c60bd6a819028a.bin",
+      893112
+    ]
+  ],
+  "detail_ubxbejwda_1": [
+    [
+      "d9b16dcf7552a1ceee3876d8.bin",
+      2392228
+    ]
+  ],
+  "detail_ubxbejwda_2": [
+    [
+      "4503254218f72c61fc9bed86.bin",
+      2665540
+    ]
+  ],
+  "detail_tjztdgxfa_0": [
+    [
+      "4c8123d1991994c8bc3ebf07.bin",
+      426275
+    ]
+  ],
+  "detail_tjztdgxfa_1": [
+    [
+      "2ec82f68b0c0db6cf5793fd1.bin",
+      1141912
+    ]
+  ],
+  "detail_tjztdgxfa_2": [
+    [
+      "c4d5123a66e8dddf1436d3a9.bin",
+      1263637
+    ]
+  ],
+  "detail_tjcoefsda_0": [
+    [
+      "0871df02b5a368d4b7595e65.bin",
+      1248571
+    ]
+  ],
+  "detail_tjcoefsda_1": [
+    [
+      "2a21891f345f1fe2f6238fee.bin",
+      3373612
+    ]
+  ],
+  "detail_tjcoefsda_2": [
+    [
+      "f26a61afd272aea9eeb16267.bin",
+      3760814
+    ]
+  ],
+  "detail_ve1hda1_0": [
+    [
+      "9cf98dc2c44c8c5a9140b508.bin",
+      470858
+    ]
+  ],
+  "detail_ve1hda1_1": [
+    [
+      "740bf2cee70db642a03b98cf.bin",
+      1250704
+    ]
+  ],
+  "detail_ve1hda1_2": [
+    [
+      "0813e738e00d777698518174.bin",
+      1392585
+    ]
+  ],
+  "detail_tlwxfhrfa_0": [
+    [
+      "ddf69079e5b715c69a64bb43.bin",
+      1181465
+    ]
+  ],
+  "detail_tlwxfhrfa_1": [
+    [
+      "1179e88927ccb2ca73563496.bin",
+      3229726
+    ]
+  ],
+  "detail_tlwxfhrfa_2": [
+    [
+      "0c321f6878231fa83e56aab2.bin",
+      3644004
+    ]
+  ],
+  "detail_ulldfii_0": [
+    [
+      "56fc63c3681d387055e25204.bin",
+      13281
+    ]
+  ],
+  "detail_ulldfii_1": [
+    [
+      "0670b3951d279070ad1ac9e7.bin",
+      32864
+    ]
+  ],
+  "detail_ulldfii_2": [
+    [
+      "7c276ba3712e05f0a2110c33.bin",
+      40450
+    ]
+  ],
+  "detail_rbirV_0": [
+    [
+      "a3c64ae86c825fffc130d7f0.bin",
+      432534
+    ]
+  ],
+  "detail_rbirV_1": [
+    [
+      "5870cb4effdd6bc04828b151.bin",
+      1050806
+    ]
+  ],
+  "detail_rbirV_2": [
+    [
+      "b186b8f2805fc5a0069453b6.bin",
+      1182280
+    ]
+  ],
+  "detail_pcvs2_0": [
+    [
+      "fb75a8d39a0bdeaeb5d2bffa.bin",
+      429837
+    ]
+  ],
+  "detail_pcvs2_1": [
+    [
+      "5cd445de625dd247e8c61a91.bin",
+      1159293
+    ]
+  ],
+  "detail_pcvs2_2": [
+    [
+      "e87410472a4093e3ca1d46bd.bin",
+      1323892
+    ]
+  ],
+  "detail_qdupS_0": [
+    [
+      "ce101cf1053ad1dae284fb8b.bin",
+      211051
+    ]
+  ],
+  "detail_qdupS_1": [
+    [
+      "07faba0139eb43d24eeb60c8.bin",
+      550119
+    ]
+  ],
+  "detail_qdupS_2": [
+    [
+      "b3b80af7b462189834928ddd.bin",
+      615365
+    ]
+  ],
+  "detail_sjBby_0": [
+    [
+      "ecc6a9e469c51b82bea53bd5.bin",
+      143819
+    ]
+  ],
+  "detail_sjBby_1": [
+    [
+      "335c802c4271401afbe61398.bin",
+      356612
+    ]
+  ],
+  "detail_sjBby_2": [
+    [
+      "300ac7124188d8c9487429ec.bin",
+      404722
+    ]
+  ],
+  "detail_ti0qeiuda_0": [
+    [
+      "63ed77903236a45bd0967498.bin",
+      1364125
+    ]
+  ],
+  "detail_ti0qeiuda_1": [
+    [
+      "a5fc21ce8ce711722337fa59.bin",
+      3690883
+    ]
+  ],
+  "detail_ti0qeiuda_2": [
+    [
+      "93622fa72413d67d79e532d3.bin",
+      4183874
+    ]
+  ],
+  "waterProfiles": [
+    [
+      "aace06d68bab85470af9c24a.bin",
+      4194332
+    ],
+    [
+      "7dba09eca21ff13421032aa4.bin",
+      355724
+    ]
+  ],
+  "plunge": [
+    [
+      "286f4c875d7840dd0d32cc78.bin",
+      4194332
+    ],
+    [
+      "ddb9707808d3cfe7cd5a7eab.bin",
+      4194332
+    ],
+    [
+      "4044729072324c3155ec8f5e.bin",
+      3842888
+    ]
+  ],
+  "headwater": [
+    [
+      "edb9e35c5c1024ce014fb6ee.bin",
+      4194332
+    ],
+    [
+      "66ed63727441177e363ad342.bin",
+      4194332
+    ],
+    [
+      "7f67de28dbf0a83f0e94f566.bin",
+      4194332
+    ],
+    [
+      "2d3b5e48d11055320e46c2ae.bin",
+      174401
+    ]
+  ],
+  "shaftAir": [
+    [
+      "8f0b20d9fe34ed493dd778cd.bin",
+      1001838
+    ]
+  ],
+  "originFX": [
+    [
+      "ac16403ff62001f79756d112.bin",
+      229452
+    ]
+  ],
+  "skiffColor": [
+    [
+      "55e197e009c4973156e2ac83.bin",
+      226077
+    ]
+  ],
+  "skiffNormal": [
+    [
+      "24e99eed1bac197981feb7d4.bin",
+      223278
+    ]
+  ],
+  "skiffArm": [
+    [
+      "2dbeb76cd8dcf6aecac4f4c6.bin",
+      204242
+    ]
+  ],
+  "skiffFine": [
+    [
+      "6783c949c1c96806f5693a6b.bin",
+      336333
+    ]
+  ],
+  "fallsBed": [
+    [
+      "f269d07999f1345b5db9f66b.bin",
+      26823
+    ]
+  ],
+  "lakeBed": [
+    [
+      "7066cd9b92ff2d1ae14e6278.bin",
+      178373
+    ]
+  ],
+  "fallsRays": [
+    [
+      "c9354fd17ec1b0f3791ce2bb.bin",
+      1972572
+    ]
+  ],
+  "lakeRays": [
+    [
+      "7bde6f0cc6571701024d6d7d.bin",
+      515855
+    ]
+  ],
+  "pearl": [
+    [
+      "5ed3db1a900597e2fc7b75c3.bin",
+      531044
+    ]
+  ],
+  "gosanke": [
+    [
+      "0d3305acd859df1a475acd87.bin",
+      388286
+    ]
+  ],
+  "hikari": [
+    [
+      "a75fd8bbf09b26666b5615c7.bin",
+      435420
+    ]
+  ],
   "geometry": [
     [
-      "6ccc2e904d91b91438879057.bin",
+      "9f65d2bfa79a356f880a2f0b.bin",
       4194332
     ],
     [
-      "2bf6af8942289aec1ae75c59.bin",
+      "d5b3957b2a56638cc8cd0e02.bin",
       4194332
     ],
     [
-      "e49a69e3ae4e2e7a9c703399.bin",
-      2575834
+      "fe93f29fc3a61a2af44935e0.bin",
+      4194332
+    ],
+    [
+      "8be2bd7061dae1c0e56d8b0e.bin",
+      2976509
     ]
   ],
   "shading": [
     [
-      "6515abd0bdc2f8a9472eb682.bin",
+      "79f5fe4a3b577e4c308053d3.bin",
       4194332
     ],
     [
-      "702358c86f6a1b1ec0d8e524.bin",
+      "30bce163ec3a72eb2f34efdc.bin",
       4194332
     ],
     [
-      "99ac8aa119e003f7ce8028fb.bin",
+      "6c064985bd2670b92bad4cbe.bin",
       4194332
     ],
     [
-      "9773aa9bc8788762b63ecd93.bin",
+      "69cca93a0936b01951d45c30.bin",
       4194332
     ],
     [
-      "e7d847a238dff41b1897126d.bin",
-      2800948
+      "1c92504cbe6025d33a962f90.bin",
+      4194332
+    ],
+    [
+      "21f14d0e7baccf8676fc479b.bin",
+      810056
     ]
   ],
   "skylight": [
     [
-      "96ee537d1b1cd3391f9b9063.bin",
-      2430802
+      "6aa11d36c7560b511e74529d.bin",
+      2424250
     ]
   ],
   "navigation": [
     [
-      "e24af421152891463cc823e5.bin",
-      67986
+      "38c4295d8e7c04f0403103ab.bin",
+      67979
     ]
   ],
   "lakeWorld": [
     [
-      "2d0d4d667997eafbc21ca3f2.bin",
+      "f171dd8f285e9a39454d38ca.bin",
       4194332
     ],
     [
-      "7d80cef302ae22fa022c9d32.bin",
+      "3f42d7a8e43f3beaa40c05da.bin",
       4194332
     ],
     [
-      "e237f30d2df9a2b16210f619.bin",
-      383665
+      "4f96c60b86b6f98ec9d9bf6e.bin",
+      4194332
+    ],
+    [
+      "9e023fc46d32dc5409057edf.bin",
+      4194332
+    ],
+    [
+      "79363542da318d82ec8a40d1.bin",
+      4194332
+    ],
+    [
+      "891fa36d8f3f19c76824fccb.bin",
+      4194332
+    ],
+    [
+      "6bad82ae8f691c3b574dbec8.bin",
+      4194332
+    ],
+    [
+      "ee34a9ed0ee1ab5390d80324.bin",
+      2707894
     ]
   ],
   "lakeMaterials": [
     [
-      "d8e1da1e801ced1a4d6ad0ff.bin",
-      224776
+      "5b1ebd394b1eb7253eed9d7f.bin",
+      4194332
+    ],
+    [
+      "2d6a88dd7573bedcfed7b357.bin",
+      3936
     ]
   ],
   "cover": [
     [
-      "20556dcff330a598e96c8f11.bin",
-      291977
+      "39d5b10d5ef263011186d93f.bin",
+      244825
+    ]
+  ],
+  "mistCover": [
+    [
+      "ceba2bdff932eab050415ec6.bin",
+      193204
     ]
   ]
 }

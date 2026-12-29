@@ -1,4 +1,4 @@
-// Instanced Unreal meshes and a fixed sunlight shadow atlas. All lighting here is linear.
+// Instanced Unreal meshes, canopy shadows and real-time local sunlight. All lighting here is linear.
 export const frame = /* wgsl */ `
 struct Frame {
   vp:mat4x4f,
@@ -8,6 +8,8 @@ struct Frame {
   sun:vec4f,
   screen:vec4f,
   tune:vec4f,
+  movingVP:mat4x4f,
+  lighting:vec4f,
 }
 @group(0) @binding(0) var<uniform> f:Frame;
 @group(0) @binding(1) var zsun:texture_depth_2d;
@@ -18,6 +20,21 @@ struct Frame {
 @group(0) @binding(6) var mossN:texture_2d<f32>;
 @group(0) @binding(7) var mossGold:texture_2d<f32>;
 @group(0) @binding(8) var mossGoldN:texture_2d<f32>;
+@group(0) @binding(9) var movingZ:texture_depth_2d;
+fn dynamicLight(p:vec3f)->f32{
+  if(f.lighting.x<.5||p.y>2.7){return 1.;}
+  let q=(f.movingVP*vec4f(p,1.)).xyz*vec3f(.5,-.5,1.)+vec3f(.5,.5,0.);
+  let border=max(abs(q.x-.5),abs(q.y-.5));
+  if(border>.498){return 1.;}
+  let r=vec2f(.73)/vec2f(textureDimensions(movingZ));
+  let soft=r*(1.+1.52*clamp(-p.y,0.,3.));
+  let d=q.z-.00059;
+  let v=.25*(textureSampleCompareLevel(movingZ,shadowSamp,q.xy-soft,d)+
+    textureSampleCompareLevel(movingZ,shadowSamp,q.xy+soft,d)+
+    textureSampleCompareLevel(movingZ,shadowSamp,q.xy+vec2f(-soft.x,soft.y),d)+
+    textureSampleCompareLevel(movingZ,shadowSamp,q.xy+vec2f(soft.x,-soft.y),d));
+  return mix(.061+.939*v,1.,smoothstep(.39,.498,border));
+}
 fn sunXYZ(q:vec3f)->vec3f {
   let p=f.sunVP*vec4f(q,1.);
   return p.xyz*vec3f(.5,-.5,1)+vec3f(.5,.5,0);
@@ -64,6 +81,7 @@ struct Material {kind:f32, wind:f32, ao:f32, style:f32};
 @group(1) @binding(0) var albedo:texture_2d<f32>;
 @group(1) @binding(1) var normalTex:texture_2d<f32>;
 @group(1) @binding(2) var<uniform> mat:Material;
+@group(0) @binding(10) var reedField:texture_2d<f32>;
 struct VIn {
   @location(0) p:vec3f,
   @location(1) normal:vec4f,
@@ -74,20 +92,48 @@ struct VIn {
   @location(6) offset:vec3f,
 }
 struct VOut {
+  @location(4) @interpolate(flat) slot:u32,
   @builtin(position) cp:vec4f,
   @location(0) pos:vec3f,
   @location(1) n:vec3f,
   @location(2) uv:vec2f,
   @location(3) local:vec3f,
 }
-@vertex fn place(v:VIn)->VOut{
+@vertex fn place(@builtin(instance_index) slot:u32,v:VIn)->VOut{
   let raw=v.mx*v.p.x+v.my*v.p.y+v.mz*v.p.z;
   var p=raw+v.offset;
   let norm=select(v.normal.xyz,vec3f(0,1,0),dot(v.normal.xyz,v.normal.xyz)<.025);
-  let n=normalize(v.mx*(norm.x/dot(v.mx,v.mx))+v.my*(norm.y/dot(v.my,v.my))+v.mz*(norm.z/dot(v.mz,v.mz)));
+  var n=normalize(v.mx*(norm.x/dot(v.mx,v.mx))+v.my*(norm.y/dot(v.my,v.my))+v.mz*(norm.z/dot(v.mz,v.mz)));
   let tag=fract(sin(dot(v.offset.xz,vec2f(103.83,74.15)))*721.014);
   let h=clamp((length(raw)+.028)*1.15,0.,1.);
-  if(mat.kind==5. && v.offset.y<-.56){
+  let submerged=mat.kind==5. && v.uv.y>1.95 && v.uv.y<5.05;
+  if(submerged){
+    // The UV wrap identifies the two rooted meshes. Height and rest position, not
+    // local leaf UV, drive bending so side shoots follow the point of attachment.
+    let plume=v.uv.y>3.5;
+    let height=max(.0,v.p.y)*length(v.my);
+    let stem=clamp(v.p.y,.0,1.12);
+    let flex=height*stem*select(.83,.61,plume);
+    let t=f.eye.w;
+    let eddy=dot(p.xz,vec2f(1.713,-1.061))+.43*tag;
+    let phase=dot(p.xz,vec2f(-2.08,-1.09))+.76*tag-2.35*stem;
+    let drift=sin(eddy+.68*t-1.35*stem);
+    let crossFlow=sin(phase+.92*t)+.38*sin(2.21*eddy+.53*t-4.16*stem);
+    let flutter=sin(4.56*eddy+1.97*t-4.89*stem+.81*drift);
+    let bank=.079*sign(v.offset.x)*(.57+.61*tag);
+    var velocity=vec2f(-bank+.086*crossFlow,.146+.071*drift+.041*tag);
+    velocity+=.019*stem*flutter*vec2f(.94,-.331);
+    // Ambient currents and propagated disturbances share the same deformation.
+    let flowUV=(p.xz+vec2f(6.4,18.))*vec2f(.078125,.03125);
+    let bands=textureSampleLevel(reedField,trilinear,clamp(flowUV,vec2f(.007),vec2f(.993)),0.);
+    let stream=mix(bands.xy,bands.zw,smoothstep(.416,1.37,-p.y));
+    let extent=smoothstep(.0,.013,min(min(flowUV.x,flowUV.y),min(1.-flowUV.x,1.-flowUV.y)));
+    velocity+=stream*(.73*extent*(1.-smoothstep(1.35,2.44,-p.y)));
+    let bend=velocity*flex;
+    let slope=bend/max(.04,height);
+    p+=vec3f(bend.x,-.51*dot(bend,slope),bend.y);
+    n=normalize(vec3f(n.x,n.y-1.82*dot(n.xz,slope),n.z));
+  }else if(mat.kind==5. && v.offset.y<-.56){
     // Let the submerged plants bow into the flow and unfurl wider blades.
     let w=smoothstep(.15,1.78,raw.y);
     let lean=w*(.17+.36*tag);
@@ -95,17 +141,26 @@ struct VOut {
     p.z+=lean*(.31+.16*sin(.98*f.eye.w+p.x*1.29));
     p.y-=.22*lean;
   }
-  if(mat.wind>0.){
+  if(mat.kind==9. && v.uv.x>1.9){
+    // Thread tips share local wind or current. Roots remain inside their host.
+    let t=f.eye.w;
+    let sway=sin(1.64*t+1.17*p.x+.91*p.z)+.29*sin(3.8*t+11.7*p.z);
+    let bend=v.uv.y*v.uv.y*select(.0023,.0013,p.y<0.);
+    p+=bend*vec3f(.57*sway,-.06*abs(sway),select(-.31*sway,1.+.48*sway,p.y<0.));
+  }
+  if(mat.wind>0. && !submerged){
     let t=f.eye.w;
     let breeze=sin(p.x*.91+p.z*.48+t*1.19)+sin(p.z*1.81+p.y*1.3-t*2.04)*.31;
     let flutter=sin(p.z*6.1+p.x*7.22+t*3.1);
     p+=h*mat.wind*vec3f(breeze+.22*flutter, .26*flutter, -.33*breeze);
   }
-  return VOut(f.vp*vec4f(p,1),p,n,v.uv,vec3f(tag,h,raw.y));
+  // The runner's stem cross-sections end at U=.09. Its leaves have six strips.
+  let family=select(raw.y,select(0.,1.,abs(v.uv.x-.09)<.002),mat.kind==8.);
+  return VOut(slot+1u,f.vp*vec4f(p,1),p,n,v.uv,vec3f(tag,h,family));
 }
 @fragment fn shadow(v:VOut){
   let cut=textureSample(albedo,trilinear,v.uv).a;
-  if(mat.kind>=2. && mat.kind<4. && cut<.47){discard;}
+  if((mat.kind>=2. && mat.kind<4. && cut<.47)||(mat.kind==10. && cut<.255)){discard;}
 }
 fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
   let dx=dpdx(p);let dy=dpdy(p);
@@ -115,11 +170,35 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
   let inv=inverseSqrt(max(max(dot(t,t),dot(b,b)),1e-14));
   return normalize(n*sqrt(max(.055,1.-dot(m,m)))+inv*(t*m.x+b*m.y));
 }
-@fragment fn ground(v:VOut)->@location(0) vec4f{
+fn lightGround(v:VOut)->vec4f{
   let p=v.pos; let uv=v.uv;
-  let sampleColor=textureSampleBias(albedo,trilinear,uv,-.31);
-  let map=textureSample(normalTex,trilinear,uv).rg*2.-1.;
-  let leaf=mat.kind==2. || mat.kind==3. || mat.kind>4.;
+  // The fern uses integer UV0 bands in Rainleaf; the two wrap offsets on
+  // rooted plants reside in V and remain independent. Align each real leaf
+  // midrib to the arched blade. The atlas contains four different blades.
+  let cove=mat.kind==5. && uv.x>3.98 && uv.x<21. && uv.y<1.02;
+  let tissue=floor(uv.x);
+  let bladeX=select(uv.x-select(0.,2.,uv.x>1.94),clamp01((fract(uv.x)-.03125)/.9375),cove);
+  let bladeY=clamp(uv.y,.0,1.);
+  let bladeZ=pow(max(.001,sin(3.141593*bladeY)),.682);
+  let lamina=(.068+.144*bladeZ)*(bladeX-.5);
+  let turn=bladeY-.5;
+  let leafA=vec2f(.146+.012*turn+.049*turn*turn+lamina,.526-.481*bladeY);
+  let leafB=vec2f(.423+.031*turn+.028*turn*turn+lamina*.934,.487-.447*bladeY);
+  let leafC=vec2f(.641-.007*turn-.049*turn*turn+lamina*1.02,.876-.511*bladeY);
+  let leafD=vec2f(.297+.009*turn+lamina*.949,.894-.399*bladeY);
+  let pair=select(leafA,leafB,tissue==6.||tissue==18.||tissue==20.);
+  let other=select(leafC,leafD,tissue==8.);
+  let leafUV=select(pair,other,cove&&(tissue==8.||tissue==10.||tissue==16.));
+  // Only the Var4 UV rectangle is present in the compact WebGPU bank.
+  let colony=mat.kind==9.;
+  let needle=colony && uv.x>1.9;
+  let branchlet=mat.kind==10.;
+  let patchUV=vec2f(uv.x*3.2,(uv.y-.3125)*1.45454545);
+  let lookupUV=select(uv,patchUV,colony);
+  let sampleColor=textureSampleBias(albedo,trilinear,select(lookupUV,leafUV,mat.kind>4. && mat.kind<9.),select(-.36,-.69,branchlet));
+  let detailMap=textureSample(normalTex,trilinear,lookupUV).rgb;
+  let map=detailMap.rg*2.-1.;
+  let leaf=mat.kind==2. || mat.kind==3. || (mat.kind>4. && !colony) || needle;
   let V=normalize(f.eye.xyz-p);
   let L=f.sun.xyz;
   let d=distance(f.eye.xyz,p);
@@ -130,11 +209,11 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
   let mm=textureSample(mossN,trilinear,muv*1.15).rg*2.-1.;
   var mn=mapped(n0,p,muv,mm*.64);
   var golden=mt;
-  if(mat.kind==0. || mat.kind==4.){
+  if(mat.kind==0. || mat.kind==4. || colony){
     // Blend the natural scan on all three axes to retain fine texture on overhangs.
     let w0=pow(abs(n0),vec3f(5.));
     let w=w0/max(.00001,w0.x+w0.y+w0.z);
-    let q=p*1.19;
+    let q=p*select(1.19,4.71,colony);
     let gold1=textureSampleBias(mossGold,trilinear,q.yz,-.42).rgb;
     let gold2=textureSampleBias(mossGold,trilinear,q.zx,-.42).rgb;
     let gold3=textureSampleBias(mossGold,trilinear,q.xy,-.42).rgb;
@@ -145,9 +224,19 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
     mn=normalize(mn+(vec3f(0.,mic1)*w.x+vec3f(mic2.y,0.,mic2.x)*w.y+vec3f(mic3,0.)*w.z)*.71);
   }
   let tn=mapped(n0,p,uv,map*.84);
-  var N=select(n0,tn,mat.kind==0.||mat.kind==4.);
+  // A submillimetre displacement gradient from the real leaf microtexture.
+  // Its derivatives are evaluated before cutout, keeping tiny leaflets stable.
+  let detailLuma=dot(sampleColor.rgb,vec3f(.244,.667,.089));
+  let slope=vec2f(dpdx(detailLuma),dpdy(detailLuma));
+  let rx=cross(dpdy(p),n0);
+  let ry=cross(n0,dpdx(p));
+  let area=dot(dpdx(p),rx);
+  let ridge=(rx*slope.x+ry*slope.y)*sign(area)*.00067/max(.000000004,abs(area));
+  let micro=normalize(n0-ridge*min(1.,.283/max(.0001,length(ridge))));
+  var N=select(n0,tn,mat.kind==0.||mat.kind==4.||mat.kind==2.);
   if(f.screen.z>.5 && select(p.y>.025,p.y<-.025,f.eye.y<0.)){discard;}
-  if(leaf && sampleColor.a<mix(.41,.24,smoothstep(5.0,28.,d))){discard;}
+  if(leaf && mat.kind<4. && sampleColor.a<mix(.41,.24,smoothstep(5.0,28.,d))){discard;}
+  if(branchlet && sampleColor.a<mix(.296,.147,smoothstep(.7,5.35,d))){discard;}
   let seed=v.local.x;
   var base=sampleColor.rgb;
   let mLum=dot(mt,vec3f(.27,.65,.08));
@@ -160,22 +249,43 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
     let lum=dot(base,vec3f(.29,.58,.13));
     base=mix(base,lum*vec3f(1.03,.984,.86),.28);
     let streak=noise(p.xz*1.06+p.y*.65);
-    let thriving=.037+clamp(n0.y,-.39,1.)*.59+mat.style*.72+(.32+streak*.45)*(mLum*5.1-.26)+.33*(streak-.45)+.64*(golden.g-.23);
+    // Rain collects around upward-facing folds. Break the larger colonies
+    // apart where the slope changes and expose occasional bare mineral ridges.
+    let damp=noise(p.xz*2.31+p.y*vec2f(-.41,1.47));
+    let life=noise(p.xy*6.43+p.z*vec2f(.92,-4.34));
+    let hollows=smoothstep(.08,.43,n0.y-tn.y+.14)*.47+.53*life;
+    let veil=smoothstep(.19,.81,.51*damp+.27*life+.22*streak);
+    let cover=smoothstep(-.09,.33,p.y)*(1.-smoothstep(3.7,6.9,p.y));
+    let runnels=.411*(damp-.518)+.18*(hollows-.5)+.21*(streak-.51);
+    let thriving=.019+clamp(n0.y,-.39,1.)*.57+mat.style*.683+(.35+streak*.36)*(mLum*4.9-.26)+.27*(streak-.45)+.69*(golden.g-.23)+cover*runnels;
     let grit=smoothstep(1.57,3.49,p.x)*(1.-smoothstep(.24,.81,p.y))*smoothstep(-.19,.071,p.y);
-    let veg=smoothstep(.29,.59,thriving+max(base.g-base.r,0.)*2.2)*smoothstep(-.26,.22,p.y)*(1.-.98*grit);
+    let cutback=clamp01(.83+.28*veil+.15*(hollows-.43));
+    let veg=smoothstep(.29,.645,thriving+max(base.g-base.r,0.)*1.78)*smoothstep(-.26,.22,p.y)*(1.-.98*grit)*mix(1.,cutback,cover);
     mossWeight=veg;
-    let chlorophyll=mix(vec3f(.20,.427,.089),vec3f(.536,.725,.166),smoothstep(.13,.72,streak*.62+seed*.29+max(n0.y,0.)*.13));
-    let mossy=chlorophyll*(.009+lum*.18+pow(max(.002,golden.g),1.31)*(.91+5.6*mLum));
-    base=mix(base*vec3f(.93,.88,.81)*(.68+golden.r*1.23),mossy,veg*.97);
+    let lime=smoothstep(.17,.83,streak*.37+seed*.19+max(n0.y,0.)*.18+veil*.36);
+    let chlorophyll=mix(vec3f(.157,.337,.089),vec3f(.481,.678,.196),lime);
+    let chlor=mix(chlorophyll,vec3f(.456,.489,.183),(.43-.37*veil)*cover);
+    let mossy=chlor*(.009+lum*.22+pow(max(.002,golden.g),1.17)*(.811+4.36*mLum))*(.78+.41*veil);
+    let mineral=mix(base*vec3f(.934,.882,.819),lum*vec3f(.905,.849,.781),cover*.247);
+    base=mix(mineral*(.74+golden.r*1.07),mossy,veg*.968);
     base=mix(base,lum*vec3f(.94,.86,.724)*(.76+golden.r*1.94),grit*.94);
     N=normalize(mix(tn,mn,veg*.87));
     base*=mix(1.,.49,wet);
-    gloss=mix(.13,1.4,wet)*(1.-veg*.77);
-    rough=mix(.56,.21,wet);
+    let slick=clamp01(wet+cover*.19*veil*(1.-veg));
+    gloss=mix(.117,1.28,slick)*(1.-veg*.82);
+    rough=mix(.61,.25,slick)+.11*veg;
   }else if(mat.kind==1.){
-    base*=vec3f(.55,.6,.49);
-    N=normalize(n0+vec3f(mm.x,0.,mm.y)*.13);
-    rough=.67;
+    let fissure=noise(p.xy*vec2f(2.01,6.73)+p.z*vec2f(-1.17,3.18));
+    let crown=smoothstep(.14,.87,n0.y+.22*(fissure-.47));
+    let dark=smoothstep(.09,.36,mLum+.19*fissure);
+    let herb=crown*dark*smoothstep(.08,.64,p.y);
+    let sap=clamp01(.3+1.82*mLum+.13*fissure);
+    let bark=base*vec3f(.59,.576,.49);
+    let localFade=1.-smoothstep(7.3,9.8,p.y);
+    base=mix(base*vec3f(.55,.6,.49),mix(bark,vec3f(.094,.157,.037)*sap,herb*.71),localFade);
+    N=normalize(mix(n0,.68*n0+.32*tn,localFade)+vec3f(mm.x,0.,mm.y)*(.13+.04*localFade));
+    rough=mix(.67,.59+.12*herb,localFade);
+    gloss=mix(.08,.099+.11*wet,localFade);
   }else if(mat.kind==4.){
     let y=smoothstep(.04,.89,p.y);
     let s=dot(base,vec3f(.25,.65,.1));
@@ -190,14 +300,105 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
     base=(l*1.07+max(base.g,base.b)*.49+.008)*mix(vec3f(.216,.68,.202),vec3f(.66,.94,.143),lime)*1.18;
     base*=.63+.37*v.local.y;
     let young=clamp(.8*(seed-.3)+.37*(p.y-3.)*.21,0.,1.);
-    base*=mix(vec3f(.99,.974,.956),vec3f(1.28,.996,.86),young);
+    base*=mix(vec3f(.99,.974,.956),vec3f(1.123,1.219,.755),young);
     if(mat.kind==3.){base=vec3f(1.,.21,.46)*(.43+l*1.74);}
     rough=.37;
     gloss=.51;
   }
-  if(mat.kind>4.){
-    let ribs=1.-smoothstep(.014,.037,abs(uv.x-.5));
-    let stripe=sin(uv.y*126.-abs(uv.x-.5)*31.);
+  if(colony || branchlet){
+    let habitat=noise(p.xz*1.8+p.y*.79)+.16*noise(p.xz*9.17+p.y*2.54);
+    let mature=smoothstep(.21,.87,habitat+.13*seed);
+    let fresh=mix(vec3f(.302,.61,.129),vec3f(.626,.811,.203),mature);
+    let tissue=dot(sampleColor.rgb,vec3f(.354,.577,.069));
+    if(branchlet){
+      let chlorophyll=mix(vec3f(.219,.491,.142),vec3f(.574,.831,.226),mature);
+      base=chlorophyll*(.041+tissue*7.85);
+      N=normalize(.16*micro+.69*tn+.17*n0);
+      rough=.62;
+      gloss=.11;
+    }else if(needle){
+      let age=fract(uv.x);
+      base=fresh*(.036+(.131+.209*age)*smoothstep(.02,1.,uv.y));
+      N=n0;
+      rough=.56;
+      gloss=.16;
+      if(p.y<-.05){base=vec3f(.046,.091,.054)*(.27+.66*uv.y);}
+    }else{
+      // The scan gives broad cushion form, the closer triplanar sample
+      // provides sub-millimetre filaments, and RHA drives local roughness.
+      let fiber=clamp01(golden.g*1.84+.326*golden.r);
+      if(fiber<.243+.044*habitat){discard;}
+      let pigment=mix(vec3f(.367,.469,.155),fresh,mature*.48+.21);
+      base=pigment*(.024+.66*tissue+.31*sampleColor.g)*(.408+fiber*1.96)*mix(1.,.72,wet);
+      N=normalize(.38*tn+.12*micro+.62*mn);
+      rough=clamp(.16+.82*detailMap.b-.11*wet,.36,.81);
+      gloss=.092+.092*wet;
+      if(p.y<-.05){
+        base=vec3f(.071,.104,.064)*(.18+2.23*tissue);
+        rough=.38;
+      }
+    }
+  }else if(cove){
+    let dry=tissue==10.||tissue==14.;
+    let rachis=tissue==12.||tissue==14.;
+    let broad=tissue>=16.;
+    let margin=abs(2.*bladeX-1.);
+    let rib=1.-smoothstep(.009,.077,margin);
+    let profile=.69+.31*bladeY;
+    let phase=v.local.z*8.71+seed*21.;
+    let nuance=noise(vec2f(bladeY*4.6+.29*phase,bladeX*1.71+phase));
+    let cluster=noise(vec2f(bladeY*14.6+phase,bladeX*4.35+.5*phase));
+    let lip=1.-smoothstep(.018,.116,1.-margin);
+    let vein=clamp(.36+detailLuma*4.14,.47,1.57);
+    let maturity=clamp01(.24+.47*nuance+.28*cluster+select(.0,.169,tissue==8.));
+    let lime=select(vec3f(.073,.165,.023),vec3f(.096,.17,.022),tissue==6.);
+    let pigment=mix(vec3f(.025,.081,.016),lime,maturity);
+    let pinna=vein*pigment*profile*(.84+.26*nuance+.19*rib+.071*lip);
+    let freckle=noise(vec2f(bladeX*11.36+phase*.165,bladeY*51.13-tissue*2.14));
+    let scab=smoothstep(.766,.844,freckle*.76+.24*cluster);
+    base=mix(pinna,vec3f(.021,.0091,.0041),scab*select(.22,.91,broad&&tissue!=20.));
+    if(broad){
+      base*=vec3f(.922,.919,1.119)*(.87+.24*nuance);
+      if(tissue==20.){base*=vec3f(1.18,1.133,.845)*(.831+.313*cluster);}
+    }
+    if(dry){
+      let bronze=mix(vec3f(.127,.069,.019),vec3f(.247,.159,.04),.6*cluster+.33*nuance);
+      base=bronze*vein*(.9+.18*bladeY+.11*lip);
+    }
+    if(rachis){
+      base=select(vec3f(.025,.062,.011),vec3f(.164,.079,.021),dry)*(.76+.44*nuance);
+    }
+    base*=select(vec3f(1.919,1.82,1.418),vec3f(.598,.762,1.083),dry);
+    N=micro;
+    gloss=select(.092,.031,dry);
+    rough=select(.53,.723,dry);
+  }else if(mat.kind==5. && uv.y>1.95 && uv.y<5.05){
+    // Green shoots, darker blades and the amber tint of older submerged tissue.
+    // Keep the broadleaf atlas and its alpha cutout off the two solid meshes.
+    let plume=uv.y>3.5;
+    let age=clamp01(uv.y-select(2.,4.,plume));
+    let flank=abs(uv.x-.5)*2.;
+    let thread=1.-smoothstep(.024,.119,flank);
+    let edgeLight=smoothstep(.71,.997,flank);
+    let stria=cos(uv.x*47.64+1.77*sin(13.*age));
+    let tuft=noise(p.xz*4.16+p.y*.37+seed*26.);
+    let patina=noise(p.xy*vec2f(8.3,4.2)+p.z*6.3+seed*31.);
+    let stipple=noise(p.yz*29.+p.x*4.7+uv.x*2.9);
+    let old=smoothstep(.505,.817,.235*seed+.24*tuft+.25*patina+.205*stipple+.174*flank-.079*age);
+    let warm=clamp01(.61*seed+.4*tuft+.173*patina);
+    let pigment=mix(vec3f(.021,.052,.028),vec3f(.066,.094,.029),warm);
+    let growing=mix(vec3f(.044,.122,.046),vec3f(.141,.171,.043),warm);
+    let fresh=smoothstep(.05,1.,age);
+    let shafts=select(.861+.235*thread+.087*edgeLight+.072*stria,.975+.131*edgeLight,plume);
+    let ochre=mix(vec3f(.065,.068,.029),vec3f(.158,.104,.037),tuft);
+    base=mix(mix(pigment,growing,fresh*(.79+.167*tuft)),ochre,old*.794)*shafts;
+    base*=(.574+.395*age+.37*stipple)*(.66+.41*patina)*mix(.61,1.63,smoothstep(.0,.129,mLum));
+    N=normalize(n0+vec3f(.24*mm.x,.18*mm.y,.052*stria));
+    rough=.464;
+    gloss=.159+.099*fresh;
+  }else if(mat.kind>4.){
+    let ribs=1.-smoothstep(.006,.027,abs(bladeX-.5));
+    let stripe=sin(uv.y*88.-abs(bladeX-.5)*19.+2.1*bladeZ);
     let vein=pow(abs(stripe),9.);
     let sheen=clamp(uv.y+.15,0.,1.);
     let l=.63+.38*seed+.13*sheen+.76*mLum;
@@ -215,18 +416,26 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
       base=mix(vec3f(.044,.086,.029),vec3f(.108,.068,.031),rust);
       base*=mix(.51,1.58,smoothstep(.0,.137,mLum))*(.61+.51*cloud+.22*fleck);
     }
-    base*=.77+.31*sheen+.051*stripe+.075*vein+ribs*.48;
+    if(mat.kind!=7. && p.y>-.071){
+      let chlorophyll=sampleColor.rgb*vec3f(1.061,1.071,.633);
+      let variety=vec3f(.784+.653*seed,.89+.274*seed,.962-.153*seed);
+      let thin=clamp01(sampleColor.a*1.133-.077);
+      let drying=.69*smoothstep(.797,.961,seed)*smoothstep(.26,.86,bladeY);
+      let warmth=mix(vec3f(1.),vec3f(1.46,.747,.637),drying);
+      base=mix(base,chlorophyll*variety*warmth*(.73+.365*l),.73*thin);
+    }
+    base*=.771+.39*sheen+.024*stripe+.044*vein+ribs*.177;
     let mottling=noise(vec2f(4.,6.3)*uv+seed*19.);
     base*=.69+.35*mottling+min(.23,1.35*mLum);
     if(mat.kind==6.){base*=1.11;}
-    if(mat.kind==5. && p.y>.03){base*=vec3f(1.15,.927,.95);}
-    N=normalize(n0+vec3f(.42*mm.x,.28*mm.y,.041*stripe));
+    if(mat.kind==5. && p.y>.03){base*=vec3f(1.084,.974,1.05);}
+    N=normalize(micro+vec3f(.098*mm.x,.096*mm.y,.021*stripe));
     rough=.305;
     gloss=.79;
     if(mat.kind==7.){base=mix(vec3f(.98,.17,.36),vec3f(.99,.64,.76),uv.y)*1.16;}
   }
   let ao=skyOcclusion(p+n0*.16);
-  let shadow=vis(p,N);
+  let shadow=vis(p,N)*dynamicLight(p);
   let nl=clamp(dot(N,L),0.,1.);
   let hemi=N.y*.45+.55;
   let high=clamp((p.y-2.)*.088,0.,1.);
@@ -293,7 +502,7 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
     let glade=falloff((p-vec3f(-2.819,2.38,-13.502))/vec3f(.81,.41,.62));
     let backleaf=falloff((p-vec3f(.323,2.37,-15.14))/vec3f(1.54,1.31,1.51));
     c+=base*vec3f(.08,.09,.021)*glade*(.66+.34*skyGap+thinLight*.39);
-    c*=1.-backleaf*.428;
+    c*=1.-backleaf*.271;
   }else if(mat.kind==0.){
     let uncovered=dot(sampleColor.rgb,vec3f(.222,.619,.159));
     let relief=clamp(.74+.51*tn.y,.28,1.16);
@@ -360,7 +569,7 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
     let lumaLeaf=dot(c,vec3f(.312,.537,.151));
     c=mix(c,vec3f(lumaLeaf),.083+clamp(.105*cliff+.126*wallShade+.14*closeWall,0.,.22));
     c*=vec3f(1.026,.964,1.043);
-    c+=base*leafShade*(.016+.058*dappled);
+    c+=base*leafShade*(.018+.142*dappled);
   }
   let terrace=falloff((p-vec3f(-1.76,2.493,6.91))/vec3f(.96,.66,.89));
   let nearGlint=falloff((p-vec3f(-.37,2.06,6.481))/vec3f(.43,.39,.46));
@@ -385,14 +594,14 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
     let litSide=clamp01(abs(dot(N,lamp))*.78+.21+mt.r*.37);
     let veinLight=.33+.71*litSide+.32*dapple;
     c+=base*vec3f(.175,.218,.066)*bLow*veinLight*(.34+.63*litSide+.24*ao);
-    c+=base*vec3f(.197,.281,.103)*(.53*rightVines+.78*lipLeaves)*veinLight*(.21+.68*transmittance+.24*ao);
+    c+=base*vec3f(.197,.281,.103)*(.53*rightVines+.78*lipLeaves)*veinLight*(.4+.902*transmittance+.286*ao);
     c*=mix(vec3f(1.),vec3f(.927,1.,.785),clamp01(bLow+rockSides));
     if(mat.kind==5.&&uv.x>=1.975&&uv.x<3.021&&bLow>.001){
       let sienna=vec3f(.082,.048,.019)*(.26+veinLight+.69*mLum);
-      c=mix(c,sienna*(.431+.536*litSide)*(.174+bLow*.471),.942);
+      c=mix(c,sienna*(.647+.714*litSide)*(.326+bLow*.7),.955);
     }
     c+=base*vec3f(.126,.207,.109)*coveMouth*transmittance*moist;
-    c*=1.-.28*shoreRight;
+    c*=1.-.24*shoreRight;
     c+=base*vec3f(.494,.387,.136)*terraceGlow*transmittance;
   }else if(mat.kind==0.){
     c+=vec3f(.016,.018,.014)*rockSides*(.391+.881*mLum)*(.39+side+skyGap);
@@ -407,17 +616,17 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
   let woodline=falloff((p-vec3f(.389,2.232,-14.327))/vec3f(1.28,1.184,1.381));
   let upperBand=falloff((p-vec3f(-.54,3.91,-16.14))/vec3f(.684,.879,.53));
   let knoll=falloff((p-vec3f(-2.862,1.,-15.22))/vec3f(1.04,.81,.761));
-  c*=1.-.321*hollow-.371*falloff((p-vec3f(-1.71,5.1,-17.6))/vec3f(1.86,1.54,2.212))-.628*woodline;
+  c*=1.-.321*hollow-.371*falloff((p-vec3f(-1.71,5.1,-17.6))/vec3f(1.86,1.54,2.212))-.397*woodline;
   if(mat.kind==0.){
     let paler=clamp(.51+1.76*mLum+.46*golden.r,.21,1.16);
-    c+=vec3f(.031,.043,.027)*(knoll*1.12+upperBand*2.17)*paler*(.348+.76*irradiance);
+    c+=vec3f(.025,.033,.017)*(knoll*.16+upperBand*2.17)*paler*(.348+.76*irradiance);
   }
   let leftBankSun=falloff((p-vec3f(-1.268,6.412,2.573))/vec3f(.893,1.089,1.135));
   c+=base*leftBankSun*vec3f(.721,1.31,.212)*(.19+.81*transmittance);
   // Diffuse, reflected light on horizontal mineral seams and the older growth
   // immediately above them. Follow the deposited layers in world space.
   let rightLedge=falloff((p-vec3f(.366,1.381,-14.863))/vec3f(1.567,1.638,1.383));
-  let runoff=falloff((p-vec3f(-.159,2.203,-15.363))/vec3f(.683,1.676,1.429));
+  let runoff=falloff((p-vec3f(-.107,2.308,-15.257))/vec3f(.467,1.329,.754));
   let rockEdge=falloff((p-vec3f(2.639,1.684,-11.872))/vec3f(1.74,2.256,2.098));
   let palms=falloff((p-vec3f(4.951,3.516,2.61))/vec3f(1.423,1.564,3.127));
   let corner=falloff((p-vec3f(-1.129,2.341,6.366))/vec3f(.738,.598,.887));
@@ -434,7 +643,9 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
     c*=1.-.16*corner;
   }
   if(leaf){
-    c+=base*runoff*vec3f(.482,.466,.188)*smoothstep(.47,.808,mt.g+.73*dapple+abs(n0.z)*.31);
+    let litRunoff=smoothstep(.432,.742,mt.g+.87*dapple+abs(n0.z)*.31);
+    c+=base*runoff*vec3f(.552,.771,.362)*litRunoff;
+    c+=base*rightLedge*vec3f(.168,.227,.086)*(.312+.681*transmittance)*litRunoff;
     c*=1.-.11*corner-.341*palms;
     c*=mix(vec3f(1.),vec3f(.839,.855,1.083),palms);
   }
@@ -460,7 +671,7 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
   c*=1.-.148*strandShade-.236*poolShade;
   if(leaf){c+=base*vec3f(.052,.086,.067)*runoff*transmittance;}
 
-  let lowerLeft=falloff((p-vec3f(-3.237,1.924,-13.318))/vec3f(1.966,1.14,1.19));
+  let lowerLeft=falloff((p-vec3f(-3.246,1.296,-12.929))/vec3f(.944,.891,.72));
   let backFace=falloff((p-vec3f(-2.421,2.371,-15.719))/vec3f(.734,2.241,1.158));
   let upperRight=falloff((p-vec3f(-.74,3.988,-15.85))/vec3f(.673,.948,.76));
   let sideMoss=falloff((p-vec3f(.124,.83,-15.216))/vec3f(.861,.543,1.106));
@@ -468,7 +679,7 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
     let crevices=clamp(.163+1.57*golden.r+mt.g*.66+.33*tn.y+.154*dapple,.03,1.17);
     let speckle=.273+.951*crevices+.47*abs(dot(lamp,N));
     c+=vec3f(.008,.013,.012)*backFace*speckle;
-    c+=vec3f(.006,.007,.004)*lowerLeft*speckle;
+    c+=vec3f(.035,.039,.019)*lowerLeft*speckle;
     c+=vec3f(.009,.011,.0037)*sideMoss*speckle*smoothstep(.436,.81,crevices);
     c+=vec3f(.023,.018,.008)*upperRight*speckle*(.247+mt.g*1.21);
   }
@@ -481,19 +692,98 @@ fn mapped(n:vec3f,p:vec3f,uv:vec2f,m:vec2f)->vec3f{
     let dripWall=falloff((p-vec3f(1.434,2.523,-13.748))/vec3f(2.271,1.694,1.725));
     c*=mix(vec3f(1.),vec3f(.758,.877,.816),outcrop);
     c+=vec3f(.002,.003,.004)*dripWall*(.36+.89*ao);
-    c*=mix(vec3f(1.),vec3f(1.033,.988,1.047),dripWall);
+    c*=mix(vec3f(1.),vec3f(.993,1.147,.951),dripWall);
   }
   if(mat.kind==0.){
-    let slab=falloff((p-vec3f(-3.179,.841,-14.527))/vec3f(1.482,1.18,1.461));
-    let shadeLine=falloff((p-vec3f(.126,1.37,-14.67))/vec3f(1.439,.7,1.201));
-    c*=1.-.382*slab-.281*shadeLine;
-  }  let density=1.-exp(-f.tune.z*d*d);
+    let slab=falloff((p-vec3f(-2.818,3.285,-14.566))/vec3f(.927,1.096,1.313));
+    let shadeLine=falloff((p-vec3f(-.664,2.01,-15.883))/vec3f(.653,1.139,.55));
+    c*=1.-.975*slab-.739*shadeLine;
+  }
+
+  // Reflect the cool sky on wet leaf cuticles and rock facets. Keep illumination
+  // fixed to the actual opening so the bank and its reflection share the same light.
+  let emergent=smoothstep(.0,.22,p.y);
+  let grotto=1.-smoothstep(-14.,-9.,p.z);
+  let west=1.-smoothstep(-2.38,-1.94,p.x);
+  let openSky=mix(ao,skyOcclusion(p+vec3f(.18,.62,-.08)),.32);
+  let bladeLight=abs(dot(N,lamp));
+  let sunbreak=smoothstep(.53,.94,.59*dapple+.26*bladeLight+.34*openSky+.31*shadow);
+  let skylight=clamp01(.59*sunbreak+.23*shadow+.38*openSky);
+  let ambientGain=.666+.483*skylight+.362*sunbreak;
+  let underBough=falloff((p-vec3f(.773,1.865,-14.532))/vec3f(1.483,1.177,1.591));
+  let overlook=falloff((p-vec3f(2.38,1.59,-11.26))/vec3f(1.74,1.23,2.8));
+  let exposed=falloff((p-vec3f(-2.746,1.73,-14.28))/vec3f(.66,1.,.81));
+  let trellis=smoothstep(3.,6.,p.z);
+  var lit=c;
+  if(leaf && mat.kind!=7. && mat.kind!=3.){
+    let bracken=falloff((p-vec3f(-2.863,1.667,-12.787))/vec3f(1.17,1.543,.811));
+    let sunlitRim=falloff((p-vec3f(.1,3.84,-9.96))/vec3f(2.21,1.66,3.32));
+    let forestEdge=1.-smoothstep(-17.,-14.7,p.z);
+    let terraceLeaf=smoothstep(2.16,5.18,p.x);
+    let pigment=select(smoothstep(-.006,.042,c.g-c.r),0.,cove&&(tissue==10.||tissue==14.));
+    let cuticle=pow(clamp01(dot(N,normalize(mix(lamp,L,.38)+V))),21.);
+    let bounceLight=vec3f(.61,.81,1.)*(.0018+.005*skylight+.038*cuticle*(.29+.91*skylight));
+    let young=clamp01(seed*.46+.34*dapple+.26*abs(n0.y));
+    lit=mix(c,c*mix(vec3f(.854,.997,1.061),vec3f(1.046,1.013,1.027),young)+vec3f(0.,0.,.041+.204*terraceLeaf)*c.g+bounceLight,pigment);
+    let branchShade=clamp(1.-.575*underBough-.451*forestEdge-.099*grotto-.407*overlook+.047*bracken+.66*leftSlot-.177*trellis+.104*terraceLeaf,.154,1.56);
+    lit*=ambientGain*branchShade*(1.-.162*west*grotto+.437*exposed-.14*gradient);
+    lit*=1.+.818*runoff+.144*sprayShade+.195*sunlitRim+.65*glade+.242*bower;
+    lit+=base*(vec3f(.196,.33,.119)*sunbreak*skyGap*skylight+vec3f(.237,.819,.114)*max(shaft,overhead)*(.439+.56*bladeLight+.234*dapple));
+    lit+=vec3f(.0042,.0038,.0059)*underBough*(.71+.37*bladeLight+1.19*cuticle);
+    if(cove){
+      lit+=vec3f(.217,.194,.162)*base*bracken*(1.033+.019*bladeLight+.021*seed);
+    }else if(mat.kind==8.){
+      if(v.local.z>.0001){
+        // The thin woody strand does not transmit like the heart-shaped leaves.
+        let crest=1.-smoothstep(.14,.5,abs(v.local.z-.5));
+        let strand=vec3f(.028,.031,.016)*(.49+.68*openSky+.33*sunbreak);
+        lit=mix(lit*vec3f(.64,.54,.42),strand,.58)*(.38+.76*crest);
+      }else{
+        let mature=clamp01(underBough+.43*runoff+.44*glade+.17*shaft);
+        lit*=mix(vec3f(1.),vec3f(.877,.903,1.036),mature)*(1.-.826*underBough*smoothstep(.019,.094,lit.g));
+      }
+    }else{
+      lit+=vec3f(.081,.07,.092)*base*(.76*runoff+.54*lipLeaves+.47*sunlitRim)*(.42+.89*bladeLight);
+      lit+=base*vec3f(.14,.17,.031)*leftSlot*sunbreak;
+    }
+  }else if(mat.kind==0. || colony){
+    // Reuse the moss scan, sampled on all three axes, to break up the two wet shelves.
+    let shelf=falloff((p-vec3f(.81,.79,-14.67))/vec3f(1.26,.69,1.15));
+    let seep=clamp01(1.04*shelf+.69*sideMoss+.39*rightLedge);
+    let wetSpec=pow(clamp01(dot(tn,normalize(lamp+V))),22.);
+    let rim=clamp01(wet+.61*wall+.67*closeWall+.28*pocket)*(.061+.31*openSky+.37*skyGap+.72*side)*(1.-.7*mossWeight);
+    lit*=mix(vec3f(1.),vec3f(.899,.928,.743),seep);
+    let rimLight=falloff((p-vec3f(-.147,1.007,-15.27))/vec3f(.361,.271,.322));
+    let clump=falloff((p-vec3f(.921,.65,-14.41))/vec3f(.62,.37,.43));
+    let grains=smoothstep(.098,.348,golden.g+.113*mt.g+.27*abs(mm.x)-.08*mm.y);
+    let crowns=smoothstep(.44,.946,.43*n0.y+.12*tn.y+1.12*golden.r+.38*mt.g+.18*dapple);
+    let flecks=smoothstep(.168,.49,golden.g+.29*abs(mm.x)+.54*mt.g);
+    let mineral=crowns*(.51+.89*flecks);
+    let goldLight=(.18+.46*dapple+.48*skyGap+.33*side)*(.34+1.24*flecks+.44*tn.y);
+    lit+=vec3f(.089,.096,.049)*rimLight*goldLight*(.15+1.06*grains);
+    lit+=vec3f(.016,.034,.004)*clump*(.10+mineral+.831*grains)*(.21+.68*skyGap);
+    lit+=vec3f(.046,.059,.008)*mineral*seep*(.13+.51*sunbreak);
+    lit+=vec3f(.069,.097,.047)*exposed*(.18+.83*skyGap+.57*side)*(.169+golden.g*1.31+.86*grains);
+    lit*=mix(vec3f(1.),vec3f(.924,.999,.934),overlook);
+    lit+=base*vec3f(.149,.103,.026)*max(glade,fringe)*(.341+.687*sunbreak);
+    lit+=vec3f(.679,.85,.92)*rim*(.004+.076*wetSpec+.013*fresnel)*(1.-.78*seep);
+    lit*=mix(1.,ambientGain,.653)*(1.-.227*underBough-.651*overlook-.289*west*grotto-.085*trellis);
+  }else if(mat.kind==4.){
+    lit+=base*vec3f(.73,.49,.16)*max(glade,.49*fringe)*(.42+.6*dapple);
+  }
+  c=mix(c,lit,emergent);
+  let density=1.-exp(-f.tune.z*d*d*(1.-.764*grotto*emergent));
   let veil=vec3f(.251,.354,.329)*(.086+.79*ao+drift*.11);
   return vec4f(mix(c,veil,density),1.);
 }
-@fragment fn sky(v:ScreenVert)->@location(0) vec4f{
+fn lightSky(v:ScreenVert)->vec4f{
   let ray=normalize(world(v.uv,1.)-f.eye.xyz);
   let halo=pow(max(0.,dot(ray,f.sun.xyz)),25.);
   return vec4f(mix(vec3f(.64,.79,.76),vec3f(.4,.62,.96),clamp(ray.y,0.,1.))+vec3f(1.,.87,.6)*halo*3.5,1.);
 }
+struct SurveyOutput { @location(0) value:vec4f,@location(1) slot:u32 }
+@fragment fn ground(v:VOut)->@location(0) vec4f{return lightGround(v);}
+@fragment fn sky(v:ScreenVert)->@location(0) vec4f{return lightSky(v);}
+@fragment fn sampleGround(v:VOut)->SurveyOutput{return SurveyOutput(lightGround(v),v.slot);}
+@fragment fn sampleSky(v:ScreenVert)->SurveyOutput{return SurveyOutput(lightSky(v),0u);}
 `;

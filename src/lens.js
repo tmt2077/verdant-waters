@@ -80,9 +80,14 @@ fn lightMist(eye:vec3f,ray:vec3f,d:f32,j:f32)->vec3f{
   let n0=normalize(cross(dpdy(p),dpdx(p)));
   let n=select(n0,-n0,dot(n0,ray)>0.);
   let j=fract(52.982*fract(dot(floor(v.pos.xy)+vec2f(f.screen.w%32.)*5.588238,vec2f(.06711056,.00583715))));
+  // sceneZ predates the translucent pass. A rock silhouette in sceneZ
+  // may be entirely behind a wave, falling sheet or spray. Estimate
+  // ambient occlusion only for the residual opaque contribution.
+  let liquid=sat(textureSampleLevel(sceneColor,linearClamp,uv,0.).a);
+  let exposed=(1.-liquid)*(1.-liquid);
   var c=soften(uv,px);
-  if(!onWater && z<.9998){
-    c*=ambient(uv,p,n,d,j);
+  if(!onWater && z<.9998 && exposed>.002){
+    c*=mix(1.,ambient(uv,p,n,d,j),exposed);
   }
   if(eye.y>0.){
     c+=lightMist(eye,ray,d,j)*f.tune.w*min(1.,eye.y*14.);
@@ -117,9 +122,9 @@ fn lightMist(eye:vec3f,ray:vec3f,d:f32,j:f32)->vec3f{
       let reactive=smoothstep(.095,.33,change);
       let trust=select(mix(.64,.52,smoothstep(1.1,35.,motion)),.856,previous.dt.y>.5);
       var factor=trust*(1.-.67*occlusion)*(1.-.68*reactive);
-      if(onWater){factor*=.365;}
+      factor*=select(mix(1.,.339,liquid),.365,onWater);
       if(eye.y<0.){factor*=1.-.88*smoothstep(.017,.151,change);}
-      if(w.z< -14.34 && w.y<4.86 && abs(w.x+1.65)<1.15){factor*=.19;}
+      if(w.z< -14.34 && w.y<4.86 && abs(w.x+1.65)<1.15){factor*=mix(.971,.214,liquid);}
       c=mix(c,samplePast.rgb,factor);
     }
   }
