@@ -1,3 +1,4 @@
+import {crew} from './character.js';
 // Additional opaque geometry is drawn into each scene's real depth buffer
 // and its reflected camera, before the water surface and atmospheric passes.
 import {skiff,nishikigoi,rod,bobber,monofilament,sprayBead,landingNet,bambooCreel} from './craft-geometry.js';
@@ -114,6 +115,11 @@ fn apparentHeight(p:vec3f,eye:vec3f)->f32{
     if(joint< -.5&&a.y<.5){p=vec3f(0.);}
   }
   if(kind==2.){
+    if(joint>.5){
+      let axle=vec2f(-.076,.003);
+      p=vec3f(p.x,axle+rot(a.y,p.yz-axle));
+      n=vec3f(n.x,rot(a.y,n.yz));
+    }
     let l=sat(p.z/2.162);
     p.y-=a.x*l*l;
     p.z-=.189*a.x*a.x*l*l*l;
@@ -122,6 +128,17 @@ fn apparentHeight(p:vec3f,eye:vec3f)->f32{
   let m=mat3x3f(v.right.xyz,v.up.xyz,v.forward.xyz);
   var q=v.offset.xyz+v.offset.w*(m*p);
   var nn=unit(m*n);
+  if(kind==6.&&joint>.5){
+    let root=v.offset.xyz+v.offset.w*(m*vec3f(-.28665441,.097,-.4185));
+    let axis=unit(a.xyz);
+    let guide=select(v.right.xyz,v.up.xyz,abs(dot(axis,v.right.xyz))>.91);
+    let side=unit(cross(axis,guide));
+    let tube=mat3x3f(side,cross(axis,side),axis);
+    // Staff tubes slide through adjacent brass collars. Keep the cork
+    // diameter and each section's length unchanged as the hoop retracts.
+    q=root+tube*vec3f(p.xy,p.z+a.w*(joint-1.));
+    nn=unit(tube*n);
+  }
   if(kind==3.){
     // Suspended monofilament is a quadratic curve, with a screen-space
     // radius floor to keep the line legible at a distance.
@@ -1350,6 +1367,7 @@ export function renderLife(shared,textures){
       forward[0],forward[1],forward[2],0,...controls]);
   };
   const shadowCamera=device.createBuffer({size:496,usage:U.COPY_DST|U.UNIFORM});
+  const actor=crew(shared,info,shadowCamera,probe.view,extra[8].resource,skinSampler,fallback);
   const sunLayer=device.createBindGroup({layout:occluders.getBindGroupLayout(0),entries:[
     {binding:0,resource:{buffer:shadowCamera}},{binding:5,resource:{buffer:palette}},{binding:6,resource:{buffer:weights}}]});
   function prepare(enc,world,real,reflect,sun,t,h,vfov,staticVP,quality){
@@ -1359,6 +1377,7 @@ export function renderLife(shared,textures){
     const proj=M.orthoZO(M.create(),-9,9,-9,9,.01,32);
     M.multiply(shared.movingVP,proj,M.lookAt(M.create(),top,at,[0,0,-1]));
     shared.shadowEnabled=quality>1;
+    actor.prepare(world);
     world.meshes(submit,real.eye);
     let base=0;
     for(const m of mesh){
@@ -1401,6 +1420,7 @@ export function renderLife(shared,textures){
     }
   }
   function draw(pass,mirror,light=false){
+    actor.draw(pass,mirror,light);
     if(!mesh.some(m=>m.count))return;
     pass.setPipeline(light?occluders:pipeline);pass.setBindGroup(0,light?sunLayer:info[+!!mirror].bg);
     pass.setVertexBuffer(1,transforms);
@@ -1410,5 +1430,5 @@ export function renderLife(shared,textures){
       pass.drawIndexed(m.length,m.count,0,0,m.offset);
     }
   }
-  return current={prepare,draw,device,probe,bones:rig.count};
+  return current={actor,prepare,draw,device,probe,bones:rig.count};
 }

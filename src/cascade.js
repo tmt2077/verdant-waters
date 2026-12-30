@@ -160,6 +160,7 @@ fn lipNoise(x:f32,phase:f32)->f32{
     p.z+=weight*(range*(.21+.779*wet)*smoothstep(.015,.18,density)+rough*sin(18.*phase+21.*coordinate));
     p.x+=weight*(.019*(flow.x-.125)*wet+.013*ribbon.w*cos(phase*13.64+8.*x0));
     let widthChange=smoothstep(.07,.898,s);
+    p.x+=.092*widthChange*(p.x-lip.x-flightX(s));
     coordinate+=(flow.x-.12)*.089*weight*wet-.007*widthChange*flow.z;
     liquid=mix(liquid,vec4f(density,ribbon.z,ribbon.w,clamp(-flow.y*.109,.0,1.2)),weight);
   }
@@ -216,7 +217,7 @@ fn ligament(i:FallV)->vec4f{
   let widthFactor=1.-smoothstep(.421,.608,abs(i.p.x-lip.x-flightX(s)));
   let diffuse=mix(vec3f(.132,.196,.182),bright,.727);
   let split=(.073+.918*bead)*(.198+.802*widthFactor);
-  let a0=alpha*crossSection*split*smoothstep(.115,.318,s)*smoothstep(-.043,.16,i.p.y);
+  let a0=alpha*crossSection*split*(.628+.267*bead)*smoothstep(.115,.318,s)*smoothstep(-.043,.16,i.p.y);
   if(a0<.004||submerged(i.p)){discard;}
   return vec4f(airFog(diffuse,D),min(.84,a0));
 }
@@ -491,6 +492,20 @@ fn shadeFall(i:FallV)->vec4f{
   linear*=1.-.304*swift*remain+.214*smoothstep(.722,.942,s);
   let rimSpark=pow(saturate(.867*highlights.y+.469*knots.b+.316*beads.y-.237),5.7);
   linear+=vec3f(.633,.894,.941)*swift*rimSpark;
+  // Particles take over the thinnest reaches of the falling veil.
+  let scatteredAir=smoothstep(.431,.831,s);
+  let brokenFall=smoothstep(.284,.736,.412*beads.y+.267*pack.x+.321*knots.r+.124*(aligned.r-.5));
+  let lowerEdge=smoothstep(-.091,.29,i.p.y+.063*(knots.x-.5));
+  // Dense parts scatter light across the curtain. A diffuse core
+  // remains visible through openings smaller than a droplet cluster.
+  let coreDensity=clamp(.209+.57*i.liquid.x+1.71*i.liquid.y+.097*aligned.r,.0,1.);
+  let centerSeal=1.-smoothstep(.37,.524,abs(bodyX)+.021*(beads.g-.5));
+  let inScatter=(.065+.036*brokenFall)*mix(1.,.477,scatteredAir)*centerSeal*edge*coreDensity*select(1.,.0,thread);
+  let percolation=mix(1.063,.567+.296*brokenFall,scatteredAir);
+  alpha=(alpha*percolation+inScatter)*lowerEdge;
+  let cloudy=vec3f(.32,.372,.396)*(.579+.257*brokenFall+.118*i.liquid.w+.143*pack.x);
+  linear=mix(linear,cloudy,.117+.126*scatteredAir);
+  linear*=1.081-.147*scatteredAir-.108*flight+.071*(1.-smoothstep(.0,.343,s));
   if(submerged(i.p)||alpha<.007){discard;}
   return vec4f(airFog(linear,distance(view.eyeTime.xyz,i.p)*.8),min(.932,alpha));
 }
@@ -520,14 +535,15 @@ struct Burst {
   speed:f32,
   lift:f32,
   seed:f32,
-  foot:vec4f
+  foot:vec4f,
+  packet:vec4f
 }
 // Adjacent parcels in each blow of a wave share a launch position, angle
 // and impulse. Each fresh impact has its own footing on the rocky bed.
 fn burst(id:u32,seconds:f32)->Burst{
   if(jetArea.run.x>.5){
-    let a=launch[id*3u];let b=launch[id*3u+1u];
-    return Burst(a.xy,a.zw,vec2f(-a.w,a.z),b.x,b.y,b.z,b.w,launch[id*3u+2u]);
+    let a=launch[id*4u];let b=launch[id*4u+1u];
+    return Burst(a.xy,a.zw,vec2f(-a.w,a.z),b.x,b.y,b.z,b.w,launch[id*4u+2u],launch[id*4u+3u]);
   }
   let j=f32(id);
   let l=random3(vec3f(4.191,j,j*.19+.721));
@@ -541,14 +557,14 @@ fn burst(id:u32,seconds:f32)->Burst{
   let x=dir.x*(.303+.441*g.x);
   let foot=plunge+vec2f(x+.415*(h.z-.5)+.029,dir.y*.193+.196*g.y+.024);
   let strength=.76*h.x*h.x+.24*l.y;
-  return Burst(foot,dir,side,age,1.473+1.32*g.z+.49*strength,1.087+1.623*strength,g.y,vec4f(.0));
+  return Burst(foot,dir,side,age,1.473+1.32*g.z+.49*strength,1.087+1.623*strength,g.y,vec4f(.0),vec4f(.45,.33,1.,1.));
 }
 fn spout(jet:Burst,v:vec2f)->vec3f{
   let fly=v.y;
   let lane=v.x;
   let t=fly*jet.lift*.20387;
   let dir=jet.dir;
-  let x=jet.origin+dir*t*jet.speed+jet.axis*lane*(.14+.215*fly);
+  let x=jet.origin+dir*t*jet.speed+jet.axis*lane*(.051+.074*jet.seed+(.093+.282*jet.packet.y)*fly);
   let y=.017+t*(jet.lift-4.905*t);
   return vec3f(x.x,y,x.y);
 }
@@ -616,10 +632,10 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
     let born=.072+.376*h.y;
     let a=jet.age-born;
     let fuel=.246+.331*jet.foot.y+.227*jet.foot.w+.149*abs(jet.foot.z);
-    if(a<=0.||a>.529||(jetArea.run.x>.5&&g.z>fuel)){
+    if(a<=0.||a>.529||(jetArea.run.x>.5&&(g.z>fuel*jet.packet.z||jet.age>jet.packet.w))){
        return PlumeV(vec4f(2.,2.,2.,1.),vec3f(0.),vec2f(.0),vec4f(.0));
     }
-    let interval=.167+.177*jet.lift+.059*jet.seed;
+    let interval=jet.packet.x;
     let t=a*interval;
     let point=rimAt(jet,vec2f(.163+.674*h.x,.334+.586*g.z),born);
     let release=jet.dir*(.714+.687*g.y)*jet.speed+jet.axis*((h.x-.5)*.601+g.z-.5);
@@ -627,22 +643,22 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
     let scale=(1.-exp(-.938*t))/ .938;
     p=point.p+vec3f(release.x,speed,release.y)*scale-vec3f(.0,4.905*t*t,.0);
     velocity=vec3f(release.x,speed-9.81*t,release.y);
-    let size=(.00088+.00261*g.x*g.x+.00108*h.z)*(1.+.279*jet.foot.w);
+    let size=(.00118+.00372*g.x*g.x+.00113*h.z)*(1.+.279*jet.foot.w);
     radius=vec2f(size,size+.001451*length(velocity));
     age=saturate(a*1.91);
-    alpha=(.344+.415*g.x)*smoothstep(.0,.14,age)*(1.-smoothstep(.49,1.,age))*(.243+.943*point.coverage);
+    alpha=(.344+.415*g.x)*smoothstep(.0,.14,age)*(1.-smoothstep(.49,1.,age))*(.243+.943*point.coverage)*jet.packet.z*(1.-smoothstep(.67,1.,jet.age/max(jet.packet.w,.001)));
     kind=2.;
   }else{
     // Fragments of each breaking wave follow short ballistic arcs.
     let jet=burst((id-19350u)%45u,now);
     // Throttle secondary spray by the launch impulse. Birth acceptance
     // is fixed for each trajectory, so thinning never blinks mid-flight.
-    let quota=.078+.139*jet.foot.y+.269*jet.foot.w+.027*abs(jet.foot.z);
+    let quota=.153+.265*jet.foot.y+.358*jet.foot.w+.106*abs(jet.foot.z);
     let accepted=fract(h.x*.373+g.x*.776+jet.seed);
-    if(jetArea.run.x>.5&&accepted>quota){
+    if(jetArea.run.x>.5&&(accepted>quota*jet.packet.z||jet.age>jet.packet.w)){
        return PlumeV(vec4f(2.,2.,2.,1.),vec3f(0.),vec2f(.0),vec4f(.0));
     }
-    let phase=(jet.age-.213*h.z)*1.49;
+    let phase=(jet.age-.177*h.z)*jet.packet.x/max(.049,.20387*jet.lift*(.56+.77*g.y));
     age=clamp(phase,0.,1.);
     let lift=jet.lift*(.56+.77*g.y);
     let t=age*lift*.20387;
@@ -653,9 +669,9 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
     let follow=1.-.724*4.*age*(1.-age);
     p=vec3f(pos.x,.007+t*(lift-4.905*t)+jet.foot.x*(1.-follow),pos.y)+follow*carry.xyz;
     velocity=vec3f(ray.x,lift-9.81*t,ray.y);
-    let size=.00092+.00367*g.z*g.z;
+    let size=.00116+.00487*g.z*g.z;
     radius=vec2f(size,size+.000739*length(velocity));
-    alpha=(.147+.386*h.y)*smoothstep(.0,.088,phase)*(1.-smoothstep(.69,1.,phase));
+    alpha=(.147+.386*h.y)*smoothstep(.0,.088,phase)*(1.-smoothstep(.69,1.,phase))*(1.-smoothstep(.714,1.,jet.age/max(jet.packet.w,.001)));
     kind=2.;
   }
   if(jetArea.run.x>.0){
@@ -668,10 +684,10 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
       // energy as a few resolved beads, not a solid sheet of white.
       let air=smoothstep(.069,.321,p.y);
       let airborne=.753+.178*air;
-      let ratio=select(.67,.745,id>=31830u)*(.768-.106*lateral+.319*small)*airborne;
+      let ratio=select(.711,.948,id>=31830u)*(.768-.106*lateral+.319*small)*airborne;
       alpha*=ratio;
     }
-    if(kind==0.){alpha*=.563;}
+    if(kind==0.){alpha*=.721;}
     else if(kind==1.){
       let section=clamp((p.xy-jetArea.upper.xy)*jetArea.upper.zw,vec2f(.008),vec2f(.992));
       let sheet=textureSampleLevel(curtain,waveSampler,section,0,0.);
@@ -679,14 +695,14 @@ fn spout(jet:Burst,v:vec2f)->vec3f{
       let weight=smoothstep(.057,.446,wind.w);
       p.z+=.618*weight*clamp(sheet.x-p.z,-.227,.227);
       velocity=mix(velocity,wind.xyz,weight);
-      radius*=vec2f(.906,1.202);
+      radius*=vec2f(.893,1.134);
       let tension=abs(p.z-sheet.x);
       let tip=1.-smoothstep(.19,.84,age);
       let parted=smoothstep(.12,.45,age)*(1.-smoothstep(.719,.931,age));
       let side=smoothstep(.251,.416,abs(p.x-lip.x-flightX(age)));
       let k=(.394-.227*tip+.291*sheet.w+.124*(1.-weight))*(1.+parted*side*.692);
       let packet=smoothstep(.045,.374,(g.z+.47*h.z-.562));
-      alpha*=k*(.286+.384*packet+.491*smoothstep(.013,.092,tension));
+      alpha*=k*(.249+.416*packet+.569*smoothstep(.013,.092,tension))*(1.-.628*smoothstep(.742,.993,age));
     }
   }
   let eye=unit3(view.eyeTime.xyz-p);
@@ -716,7 +732,7 @@ fn shadePlume(i:PlumeV)->vec4f{
     let lens=waterTile(vec2f(1408.,1536.),128.,vec2f((.5+.496*i.uv.x)*.25,.5-.497*i.uv.y),2.7);
     alpha*=(.549+.517*a+.48*lens.a)*(1.-.306*i.uv.y);
   }
-  return vec4f(airFog(col,distance(view.eyeTime.xyz,i.p)),min(1.,alpha));
+  return vec4f(airFog(col,distance(view.eyeTime.xyz,i.p)),min(1.,alpha)*smoothstep(.002,.018,rockSeam(i.p)));
 }
 @fragment fn fsPlume(i:PlumeV)->@location(0) vec4f{return shadePlume(i);}
 // A resolved droplet is a curved water lens. Retain the integrated
@@ -765,7 +781,7 @@ fn rimAt(jet:Burst,st:vec2f,age:f32)->SprayRim{
     let u=st.x*2.-1.;
     let a=age;
     let u2=u*u;
-    let firing=smoothstep(.01,.24,a)*(1.-smoothstep(.49,.843,a));
+    let firing=smoothstep(.006,.18,a)*(1.-smoothstep(.62,.976,a/max(.002,jet.packet.w)));
     let height=.781+.219*firing;
     let arc=vec2f(.193*u+.037*st.y,.185*st.y-.147*age)+jet.seed;
     let tuft=textureSampleLevel(aeration,waveSampler,arc,.72);
@@ -776,7 +792,7 @@ fn rimAt(jet:Burst,st:vec2f,age:f32)->SprayRim{
     let jetTip=smoothstep(.063,.381,a)*(1.-smoothstep(.468,.76,a))*directed;
     let edgeJet=exp(-8.*(u-.49*spin)*(u-.49*spin));
     let neck=.839+.209*(tuft.r-.5)+.108*lace+.138*spin*u;
-    let fly=st.y*min(.859,a*1.492)*(.826+.399*jet.seed)*mix(1.,neck,st.y*(1.-.416*jetTip));
+    let fly=st.y*min(.987,a*jet.packet.x/max(.039,.20387*jet.lift))*(.939+.217*jet.seed)*mix(1.,neck,st.y*(1.-.416*jetTip));
     let churn=.58*sin(7.4*u+fly*8.+21.*jet.seed)+.43*cos(16.*u-fly*11.+27.*jet.seed);
     var p=spout(jet,vec2f(u,fly+.08*st.y*churn));
     let skirt=1.-smoothstep(.471,.979,abs(u)+.191*(tuft.b-.5)+.118*churn);
@@ -801,7 +817,7 @@ fn rimAt(jet:Burst,st:vec2f,age:f32)->SprayRim{
     let ext=vec2f(jet.dir+.143*jet.axis)*(.041*churn-.032*st.y)+roll.yz*spread+clamp(shear.xy,vec2f(-1.),vec2f(1.))*st.y*.014;
     p.x+=ext.x;p.z+=ext.y;
     let tail=1.-smoothstep(.35+.109*churn+.069*edgeJet*shoulder+.222*jetTip,.961,st.y+.159*u2+.073*(tuft.g-.5));
-    let alpha=skirt*tail*firing*(.334+.69*height+.187*shoulder*edgeJet)*(.87+.28*churn)*(.84+.294*roll.w);
+    let alpha=jet.packet.z*skirt*tail*firing*(.334+.69*height+.187*shoulder*edgeJet)*(.87+.28*churn)*(.84+.294*roll.w);
 
     return SprayRim(p,fly,alpha*(1.+.218*jetTip));
 }
@@ -817,6 +833,9 @@ fn rimAt(jet:Burst,st:vec2f,age:f32)->SprayRim{
   var attr:vec4f;
   if(fan){
     let jet=burst(id-1u,t);
+    if(jet.packet.z<.001||jet.age>=jet.packet.w){
+       return PlumeV(vec4f(2.,2.,2.,1.),vec3f(0.),vec2f(.0),vec4f(.0));
+    }
     let point=rimAt(jet,st,jet.age);
     p=point.p;
     attr=vec4f(point.coverage,jet.seed,point.fly,1.+jet.foot.w);
@@ -910,7 +929,7 @@ fn shadeCrest(i:PlumeV)->vec4f{
     coverage=smoothstep(-.003,.069,i.p.y)*smoothstep(.0,.81,i.attr.x)*(.071+.701*breaker)*smoothstep(.11,.77,shatter.r+.31*shatter.g);
     rgb=vec3f(.285,.417,.385)*brightness+vec3f(.0,.035,.036);
   }
-  if(jetArea.run.x>.5){coverage*=.824*smoothstep(-.009,.042,surfaceGap(i.p));}
+  if(jetArea.run.x>.5){coverage*=.682*smoothstep(-.009,.042,surfaceGap(i.p))*smoothstep(.003,.059,rockSeam(i.p));}
   if(submerged(i.p)||coverage<.006){discard;}
   return vec4f(airFog(rgb,distance(i.p,view.eyeTime.xyz)),coverage);
 }

@@ -1013,7 +1013,7 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
   let surface=canopyReflection(p,ray,reflectedN,dist,footprint,transmitted,sun,micro);
   var water=surface+vec3f(.042,.061,.038)*meniscus*(.19+.69*gleam)*(.123+.877*shoreline);
   let foam=whitewater(waveXZ,t,footprint);
-  let froth=airFog(vec3f(.168,.291,.279)*foam.y,dist);
+  let froth=airFog(vec3f(.162,.254,.239)*foam.y,dist);
   let inlets=coverage(flowUV(waveXZ))*(1.-smoothstep(.789,1.543,eddyDist));
   // The advected white layer is resolved once more on the rolling front.
   // Where the surface is already aerated, let the broken tongue expose
@@ -1029,7 +1029,23 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
   let shed=smoothstep(.367,.986,edgeSpan+.103*abs(shoreRun.x))*(1.-smoothstep(1.53,2.537,edgeSpan));
   let thinner=shed*(.288+.443*broadWake)*(1.-.305*foam.w);
   let tongue=airyEdge*(1.-smoothstep(.398,.909,abs(shoreRun.x+.09)));
-  let density=(1.-lay*(.647-.212*foam.w)+.196*crestSide+.169*strip*airyEdge+.31*tongue)*(1.-thinner);
+  let foamDensity=(1.-lay*(.647-.212*foam.w)+.196*crestSide+.169*strip*airyEdge+.31*tongue)*(1.-thinner);
+  var pockets=.0;
+  var patches=.0;
+  if(inlets>.001){
+     // Air fractions in the surface film vary over several current
+     // lengths. Transport the holes with the same slipping foam.
+     let level=clamp(log2(max(.001,footprint*571.)),.0,5.);
+     let velocity=textureSampleLevel(parcels,waveSampler,flowUV(waveXZ),.0).yz;
+     let shore=fracture(waveXZ*.502,velocity*.51,t+.19,level);
+     let streak=fracture(waveXZ*1.103+.041*(shore.zx-.5),velocity*1.141,t-.273,level+.57);
+     let shape=.483*shore.g+.284*shore.r+.233*streak.b+.177*(skin.z-.5);
+     let pocket=smoothstep(.441,.622,shape+.139*(streak.a-.5)+.083*(micro.z-.5));
+     let drain=clamp(.746-.39*abs(shoreRun.x)-.288*abs(shoreRun.y),.0,.65);
+     pockets=(1.-pocket)*inlets*(1.-drain);
+     patches=smoothstep(.478,.796,.51*streak.g+.269*streak.r+.228*shore.y+.218*(skin.w-.6))*inlets;
+  }
+  let density=foamDensity*(1.-.566*pockets+.122*patches);
   water=mix(water,froth,min(1.,foam.x*density)*(1.-.131*inlets)*smoothstep(.007,.189,mediumLength));
   if(inlets>.001){
     let flow=textureSampleLevel(parcels,waveSampler,flowUV(waveXZ),0.);
@@ -1074,8 +1090,11 @@ fn lensContact(ray: vec3f, h0: f32, t: f32) -> vec2f {
     let oxygen=film.g+.794*film.r+.42*film.a;
     let vent=smoothstep(.23,.748,.43*film.b+.114*wrinkled.x+.239*skin.w+.382*foamSheet.g);
     let rafts=tongue*smoothstep(.017,.198,mediumLength)*smoothstep(.31,.896,retention+.36*oxygen);
-    let drifting=vec3f(.278,.372,.357)*(.807+.45*sunlit+.294*vent);
-    water=mix(water,airFog(drifting,dist),rafts*(.218+.439*vent));
+    let drifting=vec3f(.305,.368,.351)*(.807+.45*sunlit+.294*vent);
+    water=mix(water,airFog(drifting,dist),rafts*(.317+.566*vent));
+    let deepGap=vec3f(.009,.084,.064)*(.723+.498*sunlit+.561*skin.z);
+    water=mix(water,airFog(deepGap,dist),pockets*.429*smoothstep(.026,.138,mediumLength));
+    water+=vec3f(.097,.119,.104)*patches*driftLoss*smoothstep(.031,.161,mediumLength);
   }
   if(wake.z>.0001){
     let lod=max(0.,log2(max(.001,footprint*144.)));
@@ -1244,7 +1263,8 @@ async function buildWaterPipelines(device,origin){
     { binding:16, visibility:GPUShaderStage.VERTEX, texture:{sampleType:'float',viewDimension:'2d-array'} },
     { binding:17, visibility:GPUShaderStage.VERTEX, buffer:{type:'read-only-storage'} },
     { binding:18, visibility:GPUShaderStage.VERTEX, buffer:{type:'read-only-storage'} },
-    { binding:19, visibility:GPUShaderStage.VERTEX, buffer:{type:'read-only-storage'} }
+    { binding:19, visibility:GPUShaderStage.VERTEX, buffer:{type:'read-only-storage'} },
+    { binding:20, visibility:frag, buffer:{type:'read-only-storage'} }
   ]});
   const images = device.createBindGroupLayout({entries:[
     { binding:0, visibility:frag, sampler:{type:'filtering'} },
@@ -1353,7 +1373,8 @@ export async function createWater(device, plume, fluid, context) {
       {binding:16,resource:jet.column.createView()},
       {binding:17,resource:{buffer:jet.packets}},
       {binding:18,resource:{buffer:jet.rise}},
-      {binding:19,resource:{buffer:jet.inlet?.field||jet.rise}}
+      {binding:19,resource:{buffer:jet.inlet?.field||jet.rise}},
+      {binding:20,resource:{buffer:jet.shoreField}}
     ];
     return {data,buffer,group:device.createBindGroup({layout:shared,entries}),entries};
   });
@@ -1378,7 +1399,7 @@ export async function createWater(device, plume, fluid, context) {
         pass.setPipeline(sheet);pass.draw(6);
       }
       pass.setPipeline(above?upperCrest:crest);
-      pass.draw(6*19*26,45,0,1);
+      pass.draw(6*19*26,jet.fanCount,0,1);
       pass.setPipeline(above?scattered:breath);
       pass.draw(6,jet.emitter.count);
       pass.setPipeline(above?topFoam:jetFoam);
@@ -1389,7 +1410,7 @@ export async function createWater(device, plume, fluid, context) {
     }
     pass.setPipeline(above ? upperCrest : crest);
     pass.draw(6*304*54);
-    pass.draw(6*19*26,45,0,1);
+    pass.draw(6*19*26,jet.fanCount,0,1);
     pass.setPipeline(above ? upperSpray : spray);
     pass.draw(6,31830);
   }

@@ -403,6 +403,66 @@
       4183874
     ]
   ],
+  "personClothSmall": [
+    [
+      "5468ad8b5f8fc53c43adb4ca.bin",
+      98750
+    ]
+  ],
+  "personClothFull": [
+    [
+      "92bc632d9448ec1e95537f92.bin",
+      507332
+    ]
+  ],
+  "personWeaveSmall": [
+    [
+      "8efba768f43e75d43ef15bf6.bin",
+      291060
+    ]
+  ],
+  "personWeaveFull": [
+    [
+      "f78c1042e744cd453880c4a5.bin",
+      1898162
+    ]
+  ],
+  "personColorSmall": [
+    [
+      "26ec719e50c24ae4a61498b3.bin",
+      191932
+    ]
+  ],
+  "personColorFull": [
+    [
+      "b7c8a494bd7c43a31b950154.bin",
+      1004234
+    ]
+  ],
+  "personSkinSmall": [
+    [
+      "af07d374bd529eedc42df952.bin",
+      901509
+    ]
+  ],
+  "personSkinFull": [
+    [
+      "3e7ab5b91f1360e8c79601a6.bin",
+      2522717
+    ]
+  ],
+  "jetEnergy": [
+    [
+      "78f6029e07924d783d5cded1.bin",
+      411736
+    ]
+  ],
+  "jetRocks": [
+    [
+      "12ebca315407718568ab2a55.bin",
+      873230
+    ]
+  ],
   "firstGeometry": [
     [
       "2fdf34d985a8eac140904df6.bin",
@@ -435,14 +495,14 @@
   ],
   "firstPlunge": [
     [
-      "c10b729148570509a0ec3b53.bin",
-      1480355
+      "9aa3ec734d4ab3458220d163.bin",
+      1392060
     ]
   ],
   "firstCurtain": [
     [
-      "7f63859b4fe779fddbaf1b44.bin",
-      1497248
+      "40020324ad591bdf2833730c.bin",
+      1582043
     ]
   ],
   "earFalls": [
@@ -505,34 +565,38 @@
   ],
   "plunge": [
     [
-      "286f4c875d7840dd0d32cc78.bin",
+      "40e7448074a5d682fd789096.bin",
       4194332
     ],
     [
-      "ddb9707808d3cfe7cd5a7eab.bin",
+      "12a21574da28ebda1b097743.bin",
       4194332
     ],
     [
-      "4044729072324c3155ec8f5e.bin",
-      3842888
+      "55791f48c6eaa7de34e35a5a.bin",
+      4194332
+    ],
+    [
+      "768d2e2c5b01df5f6d0bf320.bin",
+      2256698
     ]
   ],
   "headwater": [
     [
-      "edb9e35c5c1024ce014fb6ee.bin",
+      "a74f003e78db40746e6880e8.bin",
       4194332
     ],
     [
-      "66ed63727441177e363ad342.bin",
+      "e14ae561370938c1b4c274d2.bin",
       4194332
     ],
     [
-      "7f67de28dbf0a83f0e94f566.bin",
+      "b4e8b05f749b30c13832e66f.bin",
       4194332
     ],
     [
-      "2d3b5e48d11055320e46c2ae.bin",
-      174401
+      "7ce7d46691f7a99e320f90d4.bin",
+      1200965
     ]
   ],
   "intake": [
@@ -543,14 +607,14 @@
   ],
   "shaftAir": [
     [
-      "8f0b20d9fe34ed493dd778cd.bin",
-      1001838
+      "df4e96366dbbc9e25bd6022c.bin",
+      1060069
     ]
   ],
   "originFX": [
     [
-      "ac16403ff62001f79756d112.bin",
-      229452
+      "c31e06b16793d030e9c9c515.bin",
+      299491
     ]
   ],
   "skiffColor": [

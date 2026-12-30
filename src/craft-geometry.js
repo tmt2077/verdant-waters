@@ -722,6 +722,7 @@ export function rod(){
   g.material(6);g.pole([0,-.075,.04],[0,-.075,.08],.032,18);
   g.material(19);
   g.pole([-.063,-.076,.003],[.023,-.076,.003],.007);
+  g.joint=1;
   g.pole([-.063,-.076,.003],[-.071,-.033,-.029],.005);
   g.material(2);g.pole([-.112,-.033,-.029],[-.068,-.033,-.029],.009);
   return g.finish();
@@ -780,23 +781,30 @@ export function landingNet(){
   for(const offset of [-.0117,.0118]){
     g.material(0,5+offset);g.tube(t=>add(edge(t),Y,offset),.0048,6,92);
   }
-  // The wooden staff ends in a closed, forked socket outside the hoop.
-  const grip=t=>[t<.72?-.53*t*t:.27475-.7632*t,.097+.159*t*t/(.36+t),mid-h-.051-1.089*t];
-  g.material(1);
-  g.tube(t=>grip(2.38*t),t=>.034-.014*t,14,35);
-  g.ball(grip(2.38),[.02,.02,.02],10,6);
+  // The ball joint is on the near side. Each section starts just inside
+  // its own lock ring, with constant wall thickness and a shared axis.
+  const socket=[-.28665441,.097,-.4185];
   g.material(4);
-  g.tube(t=>[0,.097,mid-h-.01-.075*t],t=>.032+.005*t,12,5,Z);
-  g.ball([0,.097,mid-h-.01],[.032,.032,.022],12,7);
-  for(const sign of [-1,1]){
-    g.material(2,1);
-    g.tube(t=>[sign*.098*t,.097,mid-h-.036+.062*t*t],t=>.016-.006*t,8,8,Y);
+  g.ball(socket,[.033,.031,.032],13,8);
+  for(const side of [-1,1]){
+    g.material(19);
+    g.tube(t=>edge(7/12+side*.053*t),t=>.027-.007*t,8,10);
   }
-  for(let i=0;i<9;i++){
-    g.material(i===1?4:6);
-    const a=grip(.024+i*.008);
-    g.tube(t=>add(a,[.036*cos(t*TAU),.036*sin(t*TAU),0]),.0046,6,18,Z);
+  for(let i=0;i<7;i++){
+    g.joint=i+1;
+    const r=.0092+.00165*i,z=.012+i*.005;
+    g.material(i===6?2:19,5*i+1);
+    g.pole([0,0,.008],[0,0,.393],r,12,r+.0002);
+    g.material(4,1);
+    g.pole([0,0,z],[0,0,z+.019],r+.00183,12);
+    for(const a of [z,z+.017]){
+      g.material(19);g.tube(t=>[(r+.0019)*cos(t*TAU),(r+.0019)*sin(t*TAU),a],.0014,5,12,Z);
+    }
   }
+  g.material(18,4.21);g.pole([0,0,.219],[0,0,.374],.0202,13,.0214);
+  g.material(4,1);g.pole([0,0,.204],[0,0,.22],.0205,12);
+  g.material(19);g.ball([0,0,.388],[.022,.022,.013],12,6);
+  g.joint=0;
   for(let i=0;i<76;i++){
     g.material(6);
     const p=edge(i/76),n=unit([p[0]/w**2,0,(p[2]-mid)/h**2]);

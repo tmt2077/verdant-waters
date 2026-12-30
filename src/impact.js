@@ -3,6 +3,7 @@
 import {decodeFlip} from './flip.js';
 import {decodeRoll} from './roll.js';
 import {decodeHead} from './head.js';
+import {impactFans,decodeRock,decodeBurst} from './jet-events.js';
 import {decodeIntake} from './intake.js';
 import {splashEmitter} from './aerosol.js';
 import {preview} from './waterfall-preview.js';
@@ -10,8 +11,8 @@ export function blankWaterfall(device){
   const B=GPUBufferUsage,T=GPUTextureUsage;
   const zero=device.createTexture({size:[1,1],format:'rgba16float',usage:T.TEXTURE_BINDING});
   const column=device.createTexture({size:[1,1,2],format:'rgba16float',usage:T.TEXTURE_BINDING});
-  const blank=device.createBuffer({size:1600,usage:B.UNIFORM|B.STORAGE});
-  return {grid:zero,normal:zero,strike:zero,column,events:blank,params:blank,particles:blank,sheets:blank,seeds:blank,packets:blank,rise:blank,rect:new Float32Array(4),
+  const blank=device.createBuffer({size:2880,usage:B.UNIFORM|B.STORAGE});
+  return {grid:zero,normal:zero,strike:zero,column,events:blank,params:blank,particles:blank,sheets:blank,seeds:blank,packets:blank,rise:blank,shoreField:blank,fanCount:45,rect:new Float32Array(4),
     layers:zero,mass:zero,amount:0,ready:false,cols:0,rows:0,
     upgrade:async()=>false,destroy(){zero.destroy();column.destroy();blank.destroy()}};
 }
@@ -36,9 +37,9 @@ function rollerMesh(device,width,height,n){
   new Uint16Array(buffer.getMappedRange()).set(tris);buffer.unmap();
   return {buffer,count:tris.length,n};
 }
-export async function volumePlayback({device,mobile},packed,upper,sources,boil,infeed){
+export async function volumePlayback({device,mobile},packed,upper,sources,boil,infeed,rocks,eventsPacked){
   if(!packed||!upper||!sources||!boil)return blankWaterfall(device);
-  const [content,source,origins,stream,inletBytes]=await Promise.all([packed,upper,sources,boil,infeed].map(inflate));
+  const [content,source,origins,stream,inletBytes,rockBytes,eventBytes]=await Promise.all([packed,upper,sources,boil,infeed,rocks,eventsPacked].map(inflate));
   const pool=decodeFlip(content,origins),head=decodeHead(source),roll=decodeRoll(stream);
   const {xMin,zMin,xMax,zMax,width,height,dx,dz,particleSeparation}=pool;
   if(head.impactWidth!==width||head.impactHeight!==height||head.duration!==pool.duration||
@@ -47,6 +48,11 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
   if(roll.width!==width||roll.height!==height||Math.abs(roll.duration-pool.duration)>1e-6||
      Math.hypot(roll.xMin-xMin,roll.zMin-zMin,roll.dx-dx,roll.dz-dz)>.00002)
     throw Error('翻涌流场的范围或时间不同步');
+  const rock=decodeRock(rockBytes),record=decodeBurst(eventBytes);
+  if(rock.width!==165||rock.height!==163||rock.depth!==161||
+     Math.hypot(rock.origin[0]+3.55,rock.origin[1]+2.45,rock.origin[2]+17.3,rock.step-.025,rock.range-.4)>.00001)
+    throw Error('落水区碰撞体与岸壁不匹配');
+  if(Math.abs(record.duration-pool.duration)>1e-6)throw Error('水花与落水区时钟不一致');
   const mesh=rollerMesh(device,width,height,mobile?2:3);
   const reach=decodeIntake(inletBytes);
   if(Math.abs(reach.duration-pool.duration)>1e-6)
@@ -65,7 +71,10 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
   const incoming=new Float32Array(frame.length),bursts=new Float32Array(frame.length);
   const rise=array(frame.byteLength);
   const headDrops=new Float32Array(head.maxParticles*8),headIds=new Float32Array(head.maxParticles);
-  const fronts=whitecaps(device,sequence);
+  const shoreField=array((rock.data.length+3)&~3);
+  const baked=new Uint8Array(shoreField.size);baked.set(rock.data);
+  device.queue.writeBuffer(shoreField,0,baked);
+  const fronts=impactFans(device,record,rock,mobile);
   const emitter=splashEmitter(device,pool,mobile);
   const values=array(frame.byteLength),particles=array(points.byteLength),seeds=array(ids.byteLength),events=array(fx.byteLength);
   const upperData=array(head.sectionBytes),loads=array(incoming.byteLength);
@@ -145,7 +154,7 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
     if(closed)return;
     closed=true;
     for(const resource of [grid,normal,column,strike,rise,values,particles,seeds,
-      events,upperData,loads,params,fronts.buffer,emitter.buffer,mesh.buffer,
+      events,upperData,loads,params,shoreField,fronts.buffer,emitter.buffer,mesh.buffer,
       inlet.mesh.buffer,inlet.field])resource.destroy();
     splat.destroy();pool.dispose();head.dispose();
   }
@@ -164,9 +173,13 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
         // Field, surface film, air parcels and the shallow solver use
         // the same absolute level. Horizontal overturning stays in 3-D.
         const tail=exitMode[i>>2];
-        bursts[i+1]*=.873-.471*tail;
+        // Air volume at the turning lip is mostly void. Keep the
+        // horizontal roll, leave the porous cap to the tracked spray.
+        const aeration=Math.max(0,Math.min(1,.57*frame[i+3]+.9*bursts[i+3]));
+        bursts[i+1]*=(.763-.402*tail)*(1-.103*aeration);
         bursts[i+3]*=1.-.426*tail;
-        frame[i]=frame[i]*(1.-.718*tail)+bursts[i+1];
+        const height=frame[i]*(1.-.718*tail)+bursts[i+1];
+        frame[i]=height-Math.max(0,height-.043)*(.244+.169*aeration);
         frame[i+3]=Math.min(1.,frame[i+3]+.296*bursts[i+3]);
         if(frame[i]>crest)crest=frame[i];
       }
@@ -182,7 +195,7 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
         }
       }
       if(clip){
-        fronts.advance(t,frame,incoming,bursts);
+        fronts.advance(t);
         emitter.advance(t,frame,incoming,points,fx,ids,bottom);
       }
       amount=bottom+spume;
@@ -207,94 +220,10 @@ export async function volumePlayback({device,mobile},packed,upper,sources,boil,i
     sample.dispatchWorkgroups(Math.ceil(Math.max(width,head.width)/8),Math.ceil(Math.max(height,head.height)/8));sample.end();
     if(data[10])splat.render(enc,bottom,cam);
   }
-  return {update,upgrade,destroy,heightAt,inlet,grid,normal,column,strike,params,particles,roll,rise,mesh,sheets:fronts.buffer,seeds,events,packets:emitter.buffer,rect,ready:true,
+  return {update,upgrade,destroy,heightAt,inlet,grid,normal,column,strike,params,particles,roll,rise,mesh,shoreField,fanCount:fronts.count,sheets:fronts.buffer,seeds,events,packets:emitter.buffer,rect,ready:true,
     cols:(width-1)*mesh.n,rows:(height-1)*mesh.n,layers:splat.layers,mass:splat.mass,sequence,emitter,head,
     get amount(){return amount},get window(){return data.slice(12)},get bottom(){return bottom},
     get status(){return {time,crest,duration:sequence.duration,amount,bottom,jet:amount-bottom,...emitter.info}}};
-}
-// Birth sites are sampled from the downward momentum crossing the free
-// surface. The launch normal is taken from the perimeter of the depression,
-// after the local flow has turned outward. Do not mirror left and right.
-function whitecaps(device,F){
-  const count=45,values=new Float32Array(12*count),next=new Float64Array(count),cycle=new Float64Array(count);
-  const weights=new Float32Array(F.width*F.height);
-  next.fill(-1000);
-  const buffer=device.createBuffer({size:values.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
-  const random=i=>{const x=Math.sin(i*17.647+1.274)*78431.752;return x-Math.floor(x)};
-  const clamp=x=>Math.max(0,Math.min(1,x));
-  const cell=(x,z)=>4*(Math.max(1,Math.min(F.width-2,Math.floor((x-F.xMin)/F.dx)))+F.width*Math.max(1,Math.min(F.height-2,Math.floor((z-F.zMin)/F.dz))));
-  let last=-1;
-  function advance(t,field,incident,bursts){
-    const reset=last<0||last>t||t-last>.419;
-    last=t;
-    let sum=0,cx=0,cz=0;
-    for(let j=0,k=0;j<weights.length;j++,k+=4){
-      const w=incident[k+2];
-      if(w>.003){sum+=w;cx+=(j%F.width+.5)*w;cz+=(Math.floor(j/F.width)+.5)*w}
-      weights[j]=sum;
-    }
-    if(sum<.001){values.fill(0);device.queue.writeBuffer(buffer,0,values);return}
-    cx=F.xMin+cx/sum*F.dx;cz=F.zMin+cz/sum*F.dz;
-    for(let j=0;j<count;j++){
-      const k=12*j;
-      if(reset||t>=next[j]){
-        const birth=reset?t:next[j];
-        const id=Math.floor(birth*60)*count+j+237.315;
-        const u=random(id-11.13)*sum;
-        let lo=0,hi=weights.length-1;
-        while(lo<hi){const mid=(lo+hi)>>>1;if(weights[mid]>u)hi=mid;else lo=mid+1}
-        const f=lo*4;
-        const ax=F.xMin+F.dx*(lo%F.width+.5);
-        const az=F.zMin+F.dz*(Math.floor(lo/F.width)+.5);
-        const theta=random(id-52.29)*6.283185;
-        const direction=Math.atan2((az-cz)*4.5+Math.sin(theta)*.631+.274,(ax-cx)*1.36+Math.cos(theta)*.766-.129);
-        const reach=.139+.347*random(id+5.75);
-        const px=ax+Math.cos(direction)*reach;
-        const pz=az+Math.sin(direction)*reach;
-        const at=cell(px,pz),dw=4*F.width;
-        const vx=field[at+1],vz=field[at+2];
-        const curl=(field[at+6]-field[at-2]-field[at+dw+1]+field[at-dw+1])/(2*F.dx);
-        const gx=(field[at+4]-field[at-4])/(2*F.dx);
-        const gz=(field[at+dw]-field[at-dw])/(2*F.dz);
-        const speed=Math.sqrt(incident[f+2]/Math.max(.001,incident[f]));
-        const vigor=clamp(.47*(1.-Math.exp(-incident[f+2]*.113))+.397*field[at+3]+.016*Math.abs(curl)+.152*Math.hypot(vx,vz));
-        const x=Math.cos(direction)+vx*.628+gx*.183;
-        const z=Math.sin(direction)+vz*.628+gz*.183;
-        const m=Math.hypot(x,z)+.00001;
-        const violent=random(id+13.47);
-        // At the sides, the falling sheet crosses rising rollers. Preserve
-        // the height and vorticity at launch so a free spray arc cannot
-        // be pulled back down by a later change of the surface.
-        const sidelong=Math.abs(x)/m;
-        const slope=(gx*x+gz*z)/m;
-        const liftOff=clamp(.28*bursts[at+3]+.244*Math.abs(slope)+.081*Math.abs(curl)+.364*violent);
-        const redirect=clamp(.16*violent+sidelong*(.52*liftOff+.29*violent+.11));
-        const outward=.555+.813*vigor+.639*violent+.39*random(id-9.3)+.472*redirect;
-        const up=.504+speed*1.16*vigor*(.324+.391*violent)+.367*random(id+39.76);
-        // Where returning currents pinch the jet, a compact packet is
-        // redirected into a lateral fan. Resolve it before the film tears.
-        const tip=px-cx+x/m*outward*up*.102;
-        const radius=Math.abs(tip);
-        const sideBurst=clamp((radius-.31)*3.79)*clamp((1.438-radius)*3.1)*
-          clamp((redirect+.23*liftOff-.291)*1.917)*clamp((sidelong-.35)*2.124);
-        const lift=Math.min(2.771,up*(.971+.156*redirect)+sideBurst*sideBurst*(.203+.139*vigor));
-        values[k]=px;values[k+1]=pz;values[k+2]=x/m;values[k+3]=z/m;
-        values[k+5]=outward;values[k+6]=lift;values[k+7]=random(id+6.217);
-        values[k+8]=Math.max(-.049,Math.min(.188,field[at]));
-        values[k+9]=redirect;values[k+10]=Math.tanh(.19*curl);
-        // Break the spray into intermittent packets. Air pockets in
-        // a folding sheet collapse together, rather than emitting
-        // equally strong fans every time a fresh parcel arrives.
-        const collapse=clamp(.545+1.08*(random(id+43.81)-.5)+.447*liftOff);
-        values[k+11]=sideBurst*sideBurst*collapse;
-        cycle[j]=.166+.177*lift+.087*random(id+3.17);
-        next[j]=birth+cycle[j]*(reset?random(j+7.69):1.);
-      }
-      values[k+4]=clamp(1.-(next[j]-t)/cycle[j]);
-    }
-    device.queue.writeBuffer(buffer,0,values);
-  }
-  return {buffer,advance};
 }
 // Upstream and downstream solvers use the same time in seconds.
 // Centreline, bed and mean elevation are immutable. Only the active
@@ -595,7 +524,7 @@ struct Parcel { p:vec4f, v:vec4f, }
 @group(0) @binding(7) var<storage,read> volumes:array<Parcel>;
 @group(0) @binding(8) var sheetDepth:texture_2d<f32>;
 @group(0) @binding(9) var sheetMass:texture_2d<f32>;
-@group(0) @binding(10) var<uniform> launch:array<vec4f,135>;
+@group(0) @binding(10) var<uniform> launch:array<vec4f,180>;
 @group(0) @binding(11) var<storage,read> tracks:array<f32>;
 @group(0) @binding(15) var<storage,read> biography:array<vec4f>;
 @group(0) @binding(16) var curtain:texture_2d_array<f32>;
@@ -660,7 +589,8 @@ fn rollerVertex(xy:vec2f)->Roller{
  let ripple=sinuous*.24+.79*(drift.x-.5)+.43*(drift.b-.5);
  let lather=smoothstep(.037,.591,normal.w+.716*parcel.w);
  let crest=xz+parcel.xz*k+clamp(flow.yz*flow.x*.04,vec2f(-.012),vec2f(.012));
- let wave=flow.x+.024*ripple*lather+.011*parcel.w+.003*flow.w;
+ let tension=clamp(abs(normal.z)*.81+length(normal.xy)*.38+parcel.w*.612,.0,1.);
+ let wave=flow.x+(.023+.035*tension)*ripple*lather+.008*parcel.w+.003*flow.w;
  let p=vec3f(crest.x,k*wave,crest.y);
  return Roller(view.vp*vec4f(p,1.),p,uv,flow,parcel);
 }
@@ -792,10 +722,14 @@ fn rollerColor(i:Roller)->vec4f{
  let sheetFoam=vec3f(.253,.345,.337)*(.496+.511*sky+.472*foam+.32*perforation);
  let spread=down*smoothstep(.076,.687,raised+.35*sea+.081*skim);
  let clot=mix(eddy,sheetFoam,spread*(.219+.524*perforation));
- let color=mix(clot,foamWater,.913*islands);
+ let lace=smoothstep(.32,.647,.34*wind.w+.339*cell.x+.321*map.r+.164*(cell.b-.5));
+ let fleck=smoothstep(.372,.64,.63*voids.x+.37*map.g+.18*(cell.r-.5));
+ let border=mix(clot,foamWater,.897*islands);
+ let color=border*(.584+.481*lace+.256*fleck)+glaze*(.449+.781*fleck)
+             +vec3f(.194,.251,.263)*lace*fleck*(.312+.44*raised);
  let opacity0=mix(alpha,.881,.517*poured*wet);
  let coverage0=mix(opacity0,max(.616,opacity0),shingle*wet*perforation);
- return vec4f(airFog(color,dist),mix(coverage0,.743*wet,.416*spread)*(1.-islands*.487));
+ return vec4f(airFog(color,dist),mix(coverage0,.743*wet,.416*spread)*(1.-islands*.413)*(.547+.445*lace+.178*fleck)*smoothstep(-.011,.039,rockSeam(p)));
 }
 @fragment fn fsRoller(i:Roller)->@location(0) vec4f{return rollerColor(i);}
 @fragment fn fsOverRoller(i:Roller)->@location(0) vec4f{
@@ -817,6 +751,29 @@ fn rollerColor(i:Roller)->vec4f{
  // resolves the exact visible surface, including crests above a flat ray.
  return vec4f(i.uv,distance(i.p,view.eyeTime.xyz),smoothstep(.107,.633,k));
 }
+// Collision volume from the rock surfaces used by the whitewater solver.
+// The 25 mm samples are packed four per word so the material remains
+// within the WebGPU texture limit even in the full water resolve.
+@group(0) @binding(20) var<storage,read> shoreField:array<u32>;
+fn rockValue(k:u32)->f32{
+  let value=(shoreField[k>>2u]>>((k&3u)*8u))&255u;
+  return f32(value)*(.4/255.)-.2;
+}
+fn rockSeam(p:vec3f)->f32{
+  let q=(p-vec3f(-3.55,-2.45,-17.3))*40.;
+  if(any(q<vec3f(.0))||any(q>=vec3f(164.,162.,160.))||jetArea.run.x<=.0){return .2;}
+  let f=fract(q);
+  let cell=vec3u(q);
+  let a=cell.x+165u*(cell.y+163u*cell.z);
+  let b=a+26895u;
+  let first=rockValue(a);
+  if(abs(first)>.136){return first;}
+  let lo=mix(mix(first,rockValue(a+1u),f.x),mix(rockValue(a+165u),rockValue(a+166u),f.x),f.y);
+  let hi=mix(mix(rockValue(b),rockValue(b+1u),f.x),mix(rockValue(b+165u),rockValue(b+166u),f.x),f.y);
+  return mix(lo,hi,f.z);
+}
+
+
 struct JetDrop {
   @builtin(position) pos:vec4f,
   @location(0) p:vec3f,
@@ -873,7 +830,7 @@ struct JetDrop {
   }
   let pixel=distanceZ/max(1.,view.flags.z);
   let small=1.-smoothstep(.002,.0072,a.p.w);
-  let radius=select(1.,1.46,under)*mix(.741,1.146,band)*select(select(a.p.w*(.55+.32*small),a.p.w*.524,kind==1.),a.p.w*.791,floater)*select(1.,1.088,origin==6.);
+  let radius=select(1.,1.46,under)*mix(.741,1.146,band)*select(select(a.p.w*(.55+.32*small),a.p.w*.524,kind==1.),a.p.w*.653,floater)*select(1.,1.088,origin==6.);
   let exposure=select(.00087+.0014*band,.00076+.00081*band,origin==6.);
   let lengthMotion=select(min(.031,abs(dot(v,along))*exposure),.0,floater);
   var shape=vec2f(radius,radius+lengthMotion);
@@ -941,7 +898,7 @@ fn shadeJet(i:JetDrop)->vec4f{
     scattering+=vec3f(.846,.955,.989)*(.257+1.57*bead+.39*depth);
     alpha=max(alpha,i.kind.y*depth*(.461+.48*bead));
   }
-  return vec4f(airFog(scattering,i.kind.w),min(.965,alpha));
+  return vec4f(airFog(scattering,i.kind.w),min(.965,alpha)*smoothstep(.002,.012,rockSeam(i.p)));
 }
 @fragment fn fsJet(i:JetDrop)->@location(0) vec4f{return shadeJet(i);}
 @fragment fn fsOverJet(i:JetDrop)->@location(0) vec4f{
@@ -1043,7 +1000,7 @@ fn sheetKernel(t:vec4f,center:f32,w:f32)->vec4f{
   let margin=1.-smoothstep(.846,1.476,length((p.xz-plunge)*vec2f(.864,1.09)));
   let f=smoothstep(.011,.083,p.y-jet.x)*nearby*margin;
   let alpha=clamp((.062+.896*curtain)*smoothstep(.006,.23,sample.z)*(.716+.33*foam)*f*(1.-.417*dense-.26*underside),0.,.746);
-  return vec4f(airFog(light,d),alpha);
+  return vec4f(airFog(light,d),alpha*smoothstep(-.005,.046,rockSeam(p)));
 }
 
 // Extinction in the thin volume of aerated spray above the moving pool.
@@ -1089,17 +1046,17 @@ fn sheetKernel(t:vec4f,center:f32,w:f32)->vec4f{
     let turbulence=(.386+.407*rise+.393*pocket)*(.531+.78*pocket);
     let band=abs(q.x)-.733;
     let side=exp(-4.817*band*band);
-    let h=air/(.117+.181*rise+.056*side);
-    let density=exp(-1.243*h*h-.843*q.x*q.x-2.21*q.z*q.z)*smoothstep(-.051,.053,air);
+    let h=air/(.126+.221*rise+.061*side);
+    let density=exp(-1.243*h*h-.823*q.x*q.x-1.827*q.z*q.z)*smoothstep(-.051,.053,air);
     let bounds=1.-smoothstep(.656,.989,dot(q*inv,q*inv));
     let extinction=density*turbulence*bounds;
     tau+=extinction*(.741+.759*side);
     scatter+=extinction*(.67+rise);
   }
-  let optical=tau*stepLength*.308*smoothstep(.014,.093,view.flags.w);
+  let optical=tau*stepLength*.761*smoothstep(.014,.093,view.flags.w);
   let opacity=1.-exp(-optical);
   let phase=pow(saturate(dot(-ray,view.sunDir.xyz)),4.);
-  let radiance=vec3f(.279,.378,.401)*(.742+.188*min(1.8,scatter/max(.01,tau))+.278*phase);
+  let radiance=vec3f(.328,.419,.427)*(.742+.188*min(1.8,scatter/max(.01,tau))+.278*phase);
   return vec4f(airFog(radiance,start),opacity);
 }
 // The same packet is evaluated in the reflected and direct camera.
@@ -1276,9 +1233,11 @@ fn splashLight(i:Spindrift,sun:f32,fade:f32)->vec4f{
        alpha*=smoothstep(-.037,.061,P.y-inlet.x+.024)*saturate(inlet.w+.375);
     }else{alpha*=smoothstep(-.018,.038,P.y);}
  }
+ let off=length((P.xz-plunge)*vec2f(.816,1.));
+ if(kind==4.||kind==2.){alpha*=1.-.846*smoothstep(.968,1.661,off);}
  let wash=aeratedShoulder(P);
  alpha*=1.-.74*wash;
- return vec4f(airFog(color,distanceZ),saturate(alpha*fade));
+ return vec4f(airFog(color,distanceZ),saturate(alpha*fade)*smoothstep(.006,.044,rockSeam(i.p)));
 }
 @fragment fn fsSpindrift(i:Spindrift)->@location(0) vec4f{
  return splashLight(i,.5,1.);

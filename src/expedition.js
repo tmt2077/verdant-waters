@@ -227,7 +227,7 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
         if(issue)throw Error('水上场景编译失败。'+issue.message);
       })();
       jobs[page]??=(async()=>{
-        const [shared,ray,bed,volume]=await Promise.all([graphics(),read(page+'Rays',page),read(page+'Bed',page),page==='falls'?Promise.all(['plunge','headwater','originFX','shaftAir','intake'].map(key=>read(key,page))):null,promise]);
+        const [shared,ray,bed,volume]=await Promise.all([graphics(),read(page+'Rays',page),read(page+'Bed',page),page==='falls'?Promise.all(['plunge','headwater','originFX','shaftAir','intake','jetRocks','jetEnergy'].map(key=>read(key,page))):null,promise]);
         trace[page]=await lightVolume(shared,ray,page==='lake');
         const jet=volume?await volumePlayback(shared,...volume):null;
         fluid[page]=await solveWater(shared,bed,page==='lake',jet);
@@ -246,6 +246,7 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
     mountLake(obstacles){worlds.lake=createOuting(true,(x,y,z,r)=>!obstacles.resolve({x,y,z},r,true),emit)},
     step(page,dt,base,aspect){
       const cam=worlds[page]?.step(dt,base,aspect);
+      api.gpu?.actor.move(worlds[page],cam||base,dt);
       if(page===scene())update();
       return cam||base;
     }

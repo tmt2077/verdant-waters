@@ -17,7 +17,7 @@ let pinch=null,lastTouch=-Infinity,shiftTimer;
 window.waterQuality=()=>quality;
 const coarse=matchMedia('(pointer:coarse)').matches;
 const lightDevice=coarse||navigator.deviceMemory<=4;
-const sceneFiles={falls:['geometry','shading','skylight','navigation','fallsRays','fallsBed','plunge','headwater','originFX','shaftAir','intake','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine','nishiki'],lake:['geometry','shading','lakeWorld','lakeMaterials','lakeRays','lakeBed','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine','nishiki']};
+const sceneFiles={falls:['geometry','shading','skylight','navigation','fallsRays','fallsBed','plunge','headwater','originFX','shaftAir','intake','jetRocks','jetEnergy','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine','nishiki'],lake:['geometry','shading','lakeWorld','lakeMaterials','lakeRays','lakeBed','waterProfiles','gosanke','hikari','pearl','skiffColor','skiffNormal','skiffArm','skiffFine','nishiki']};
 const loads={falls:0,lake:0},amount={};
 const playWater=window.waterPlay=expedition({
   pauseCreel(open){if(page==='lake')lake?.pause(open||document.hidden)},
