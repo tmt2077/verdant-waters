@@ -246,7 +246,6 @@ export function expedition({scene,moveTo,ready,camera,stop,focus,reveal,hud,read
     mountLake(obstacles){worlds.lake=createOuting(true,(x,y,z,r)=>!obstacles.resolve({x,y,z},r,true),emit)},
     step(page,dt,base,aspect){
       const cam=worlds[page]?.step(dt,base,aspect);
-      api.gpu?.actor.move(worlds[page],cam||base,dt);
       if(page===scene())update();
       return cam||base;
     }

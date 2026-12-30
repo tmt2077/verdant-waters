@@ -1363,12 +1363,6 @@ export function createOuting(lake,clear,emit=()=>{}){
   }
   return {step,toggle,leave,reset,stop,key,stick,turnLook,zoomIn,meshes,impacts,lake,spray,freeSurface,
     disturb,touchWater,keep,
-    get grips(){
-      const b=craft,net=angling&&['lift','drop','net','keeping'].includes(phase);
-      return {rod:angling&&!net&&cam?rodPose():null,base:angling?location:null,
-        boat:aboard&&b?{p:b.p,frame:axes(b.yaw,b.pitch,b.roll),angles:b.angles,
-          stroke:b.stroke,power:b.power,turn:b.turn,speed:b.speed}:null};
-    },
     get shocks(){return {...shockLog}},
     get reedShoal(){return school},
     get hydro(){
